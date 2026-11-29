@@ -58,7 +58,12 @@ if [ -f .env ]; then
   # shellcheck disable=SC1091
   . ./.env
 else
-  password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)
+  # Read a fixed number of bytes and filter them, rather than letting
+  # `head` close the pipe on an endless stream. Under `set -o pipefail`
+  # that early close is a SIGPIPE, and SIGPIPE here is fatal — the
+  # installer died before printing anything, on the first run, which is
+  # the only run that matters.
+  password=$(head -c 256 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-24)
   origin="${1:-$(guess_origin || true)}"
 
   if [ -z "$origin" ]; then
