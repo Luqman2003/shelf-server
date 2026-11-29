@@ -1,0 +1,13 @@
+{
+  "name": "shelf-discover",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Search LNReader sources and add novels to the Shelf pipeline",
+  "bin": { "shelf-discover": "server.mjs" },
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@lnreader/cli": "^0.1.2",
+    "qrcode": "^1.5.4"
+  }
+}

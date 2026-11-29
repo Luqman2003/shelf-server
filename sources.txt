@@ -1,0 +1,18 @@
+# Plugins the discover shim searches by default.
+#
+# A full English search is 221 plugins and about three minutes, with
+# roughly a quarter of them erroring on any given query. This shortlist
+# is the fast path: six sources, about two seconds, and it is what the
+# app asks for unless you tick "search every source".
+#
+# These were picked by searching for the series we actually read and
+# keeping the sources that returned the real novel rather than a
+# fan-fiction spin-off. Add to it as you find good ones; the slow
+# all-sources search is how you find them.
+
+cotereader
+atsumaru
+lnori
+bakatsuki
+lightnovelto
+novelbuddy

@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Shelf — set up the server side.
+#
+#   ./install.sh                 guess the LAN address
+#   ./install.sh https://box.tailnet-1234.ts.net
+#
+# Idempotent: re-running keeps your existing .env and password.
+
+set -euo pipefail
+cd "$(dirname "$0")"
+
+say()  { printf '\033[1m%s\033[0m\n' "$*"; }
+warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
+die()  { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
+
+# --- requirements ------------------------------------------------------
+
+command -v docker >/dev/null 2>&1 || die \
+  "Docker is not installed. See https://docs.docker.com/engine/install/"
+
+if docker compose version >/dev/null 2>&1; then
+  COMPOSE=(docker compose)
+elif command -v docker-compose >/dev/null 2>&1; then
+  COMPOSE=(docker-compose)
+else
+  die "Docker Compose is not available. Install the compose plugin."
+fi
+
+docker info >/dev/null 2>&1 || die \
+  "Cannot talk to the Docker daemon. Is it running, and are you in the docker group?"
+
+# --- where the phone will reach this -----------------------------------
+
+guess_origin() {
+  local ip=""
+  # Tailscale first: if it is up, that address works from anywhere,
+  # which a LAN address does not.
+  if command -v tailscale >/dev/null 2>&1; then
+    ip=$(tailscale ip -4 2>/dev/null | head -1 || true)
+    local name
+    name=$(tailscale status --json 2>/dev/null \
+           | sed -n 's/.*"DNSName":"\([^"]*\)".*/\1/p' | head -1 | sed 's/\.$//' || true)
+    [ -n "$name" ] && { echo "http://${name}:${OPDS_PORT:-3000}"; return; }
+  fi
+  if [ -z "$ip" ]; then
+    ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+  fi
+  if [ -z "$ip" ]; then
+    ip=$(ipconfig getifaddr en0 2>/dev/null || true)
+  fi
+  [ -n "$ip" ] && echo "http://${ip}:${OPDS_PORT:-3000}"
+}
+
+# --- .env --------------------------------------------------------------
+
+if [ -f .env ]; then
+  say "Using the existing .env (delete it to start over)."
+  # shellcheck disable=SC1091
+  . ./.env
+else
+  password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)
+  origin="${1:-$(guess_origin || true)}"
+
+  if [ -z "$origin" ]; then
+    warn "Could not work out this machine's address."
+    warn "Re-run as: ./install.sh http://<address>:3000"
+    warn "Continuing with BASE_URL blank — the catalog will browse but"
+    warn "downloads will fail from anything except this machine."
+  fi
+
+  sed -e "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=${password}|" \
+      -e "s|^BASE_URL=.*|BASE_URL=${origin}|" \
+      .env.example > .env
+  chmod 600 .env
+  say "Wrote .env with a generated password."
+  # shellcheck disable=SC1091
+  . ./.env
+fi
+
+mkdir -p data/books
+[ -f data/library.txt ] || cat > data/library.txt <<'TXT'
+# One novel per line, as `plugin:path` — but you should not need to
+# edit this by hand. Use the Discover tab in the app; it writes here.
+TXT
+[ -f data/sources.txt ] || cp sources.txt data/sources.txt 2>/dev/null || true
+
+# --- up ----------------------------------------------------------------
+
+say "Building and starting…"
+"${COMPOSE[@]}" up -d --build
+
+printf '\n'
+say "Waiting for the catalog…"
+for _ in $(seq 1 60); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:${OPDS_PORT:-3000}/healthz" 2>/dev/null; then
+    ok=1; break
+  fi
+  sleep 2
+done
+
+printf '\n'
+if [ "${ok:-}" != 1 ]; then
+  warn "The catalog did not answer in two minutes."
+  warn "Look at: ${COMPOSE[*]} logs"
+  exit 1
+fi
+
+say "Shelf is running."
+printf '\n'
+printf '  Catalog    %s\n' "${BASE_URL:-http://127.0.0.1:${OPDS_PORT:-3000}}"
+printf '  Username   %s\n' "${ADMIN_USERNAME:-shelf}"
+printf '  Password   %s\n' "${ADMIN_PASSWORD}"
+printf '\n'
+printf '  Pair your iPhone by opening this page and pointing the Camera\n'
+printf '  at the code:\n\n'
+printf '      %s/discover/setup\n' "${BASE_URL:-http://127.0.0.1:${OPDS_PORT:-3000}}"
+printf '\n'
+printf '  New chapters are pulled every %s hours. Nothing to schedule.\n' "${SYNC_INTERVAL_HOURS:-24}"
+printf '\n'

@@ -1,0 +1,8 @@
+# Runtime state: books, library.txt, caches. Created by install.sh.
+data/
+
+# Your generated password and address.
+.env
+
+*.epub
+.DS_Store

@@ -1,0 +1,14 @@
+# One novel per line. Blank lines and # comments ignored.
+#
+# Formats accepted (same as `lnreader download`):
+#   <plugin>:<path>              cotereader:/novel/mushoku-tensei
+#   https://full/url             https://www.royalroad.com/fiction/21220/...
+#
+# Find the plugin + path with:
+#   npx @lnreader/cli search "<title>" --lang English
+#
+# Changing a line's source means the old EPUB stays behind; delete it
+# from server/books yourself.
+
+cotereader:/novel/mushoku-tensei
+cotereader:/novel/cote

@@ -1,0 +1,76 @@
+# Shelf — the whole server side, in one file.
+#
+#   caddy      one front door on one port
+#   opdshelf   turns a folder of EPUBs into an OPDS 1.2 catalog
+#   discover   searches ~374 LNReader sources and fills that folder
+#
+# opdshelf and discover share ./data: discover writes EPUBs and
+# library.txt, opdshelf serves what it finds there. Discover also pulls
+# new chapters on a timer, so there is nothing to schedule outside this
+# file.
+#
+# Caddy is here so the app sees ONE origin — `/` is the catalog,
+# `/discover` is the shim. That matters more than it looks: the app
+# resolves credentials and cover authentication by origin, so splitting
+# them across two ports would mean two sources, two passwords and
+# covers that silently fail to load.
+#
+# Start it with ./install.sh, or `cp .env.example .env` and edit first.
+
+# No `container_name` anywhere: Compose already namespaces containers by
+# project, and pinning the names means a second copy of this stack on
+# the same host collides instead of coming up beside it.
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "${OPDS_PORT:-3000}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      - opdshelf
+      - discover
+    restart: unless-stopped
+
+  opdshelf:
+    image: koalilla/opds-server:latest
+    expose:
+      - "3000"
+    volumes:
+      - ./data/books:/app/books
+    environment:
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-shelf}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}"
+      # Without this the feed advertises localhost, which the phone
+      # cannot resolve. It is the single most common way to end up with
+      # a catalog that browses but will not download.
+      BASE_URL: "${BASE_URL:-}"
+      # EPUB only: keeps the catalog to what Readium can actually open.
+      ALLOWED_EXTENSIONS: "epub"
+      TZ: "${TZ:-UTC}"
+      # Set WATCH=false if ./data/books lives on an SMB/NFS share.
+      WATCH: "${WATCH:-true}"
+    restart: unless-stopped
+
+  discover:
+    build: ./discover
+    image: shelf-discover:latest
+    expose:
+      - "3001"
+    volumes:
+      - ./data:/data
+    environment:
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-shelf}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}"
+      BASE_URL: "${BASE_URL:-}"
+      TZ: "${TZ:-UTC}"
+      # Hours between automatic pulls of new chapters. 0 turns it off.
+      SYNC_INTERVAL_HOURS: "${SYNC_INTERVAL_HOURS:-24}"
+      # Plugin searches running at once. Each is its own process.
+      DISCOVER_CONCURRENCY: "${DISCOVER_CONCURRENCY:-8}"
+    restart: unless-stopped
+
+volumes:
+  caddy-data:

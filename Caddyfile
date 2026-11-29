@@ -1,0 +1,19 @@
+# One origin, two services.
+#
+# `handle_path` strips the /discover prefix before proxying, so the shim
+# serves its routes at /search, /follow and so on. It also tolerates the
+# prefix being left on, which keeps it testable directly.
+#
+# No `timeouts` block: that is a global option rather than a site
+# directive, and Caddy's defaults are already unlimited, which is what
+# large EPUB downloads over a slow link need.
+
+:80 {
+	handle_path /discover/* {
+		reverse_proxy discover:3001
+	}
+
+	handle {
+		reverse_proxy opdshelf:3000
+	}
+}
