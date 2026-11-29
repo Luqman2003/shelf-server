@@ -144,5 +144,8 @@ cannot open.
 
 ## Licence
 
-None yet — so by default nobody has permission to use this. If you want
-people to run it, add one.
+MIT. See [LICENSE](LICENSE).
+
+That covers this code. It says nothing about what you point it at — the
+sources reached through LNReader plugins are somebody else's work, and
+the note above applies.
