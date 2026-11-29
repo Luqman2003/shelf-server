@@ -31,24 +31,37 @@ docker info >/dev/null 2>&1 || die \
 
 # --- where the phone will reach this -----------------------------------
 
+# The port has to be known before the origin is guessed, or the address
+# written into .env carries the wrong one — and a BASE_URL with the wrong
+# port is worse than none: the catalog browses, then hands the app
+# download links pointing at whatever else is on :3000.
+read_port() {
+  local file
+  if [ -f .env ]; then file=.env; else file=.env.example; fi
+  awk -F= '/^OPDS_PORT=/{print $2; exit}' "$file" 2>/dev/null
+}
+
 guess_origin() {
-  local ip=""
-  # Tailscale first: if it is up, that address works from anywhere,
-  # which a LAN address does not.
+  local port="${1:-3000}"
+  local ip="" name=""
+
+  # Tailscale first: that address works from anywhere, which a LAN
+  # address does not.
   if command -v tailscale >/dev/null 2>&1; then
-    ip=$(tailscale ip -4 2>/dev/null | head -1 || true)
-    local name
-    name=$(tailscale status --json 2>/dev/null \
-           | sed -n 's/.*"DNSName":"\([^"]*\)".*/\1/p' | head -1 | sed 's/\.$//' || true)
-    [ -n "$name" ] && { echo "http://${name}:${OPDS_PORT:-3000}"; return; }
+    # The MagicDNS name is nicer than the IP and is what HTTPS needs
+    # later. Reading it out of the JSON by hand is unreliable — DNSName
+    # appears once per peer — so use jq when it is there and fall back
+    # to the address when it is not.
+    if command -v jq >/dev/null 2>&1; then
+      name=$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')
+    fi
+    [ -n "$name" ] && { echo "http://${name}:${port}"; return; }
+    ip=$(tailscale ip -4 2>/dev/null | awk 'NR==1{print; exit}')
   fi
-  if [ -z "$ip" ]; then
-    ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
-  fi
-  if [ -z "$ip" ]; then
-    ip=$(ipconfig getifaddr en0 2>/dev/null || true)
-  fi
-  [ -n "$ip" ] && echo "http://${ip}:${OPDS_PORT:-3000}"
+
+  [ -n "$ip" ] || ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  [ -n "$ip" ] || ip=$(ipconfig getifaddr en0 2>/dev/null || true)
+  [ -n "$ip" ] && echo "http://${ip}:${port}"
 }
 
 # --- .env --------------------------------------------------------------
@@ -64,7 +77,8 @@ else
   # installer died before printing anything, on the first run, which is
   # the only run that matters.
   password=$(head -c 256 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-24)
-  origin="${1:-$(guess_origin || true)}"
+  port=$(read_port); port=${port:-3000}
+  origin="${1:-$(guess_origin "$port" || true)}"
 
   if [ -z "$origin" ]; then
     warn "Could not work out this machine's address."
