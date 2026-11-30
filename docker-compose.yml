@@ -1,19 +1,21 @@
-# Shelf — the whole server side, in one file.
+# shelf-server — the part every Shelf install needs.
 #
 #   caddy      one front door on one port
 #   opdshelf   turns a folder of EPUBs into an OPDS 1.2 catalog
-#   discover   searches ~374 LNReader sources and fills that folder
 #   club       accounts and comments for reading groups
 #
-# opdshelf and discover share ./data: discover writes EPUBs and
-# library.txt, opdshelf serves what it finds there. Discover also pulls
-# new chapters on a timer, so there is nothing to schedule outside this
-# file.
+# That is the whole core. It ships with no way to go and *find* books,
+# on purpose — the same way Jellyfin ships with no media. You fill
+# ./data/books yourself, or you install a fetcher beside this:
+#
+#   shelf-novels   light novels, via the LNReader sources
+#   Suwayomi       manga, via the Tachiyomi extensions
 #
 # Caddy is here so the app sees ONE origin — `/` is the catalog,
-# `/discover` is the shim. That matters more than it looks: the app
+# `/club` is the group service, and `/discover` is routed to
+# shelf-novels if you have it. That matters more than it looks: the app
 # resolves credentials and cover authentication by origin, so splitting
-# them across two ports would mean two sources, two passwords and
+# them across ports would mean several sources, several passwords and
 # covers that silently fail to load.
 #
 # Start it with ./install.sh, or `cp .env.example .env` and edit first.
@@ -30,10 +32,17 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
+    environment:
+      # Where /discover goes. The default is the service name an
+      # add-on takes on the shared network; with nothing there, Caddy
+      # answers 502 and the app shows "no discover service", which is a
+      # state it is built for.
+      DISCOVER_UPSTREAM: "${DISCOVER_UPSTREAM:-discover:3001}"
     depends_on:
       - opdshelf
-      - discover
       - club
+    networks:
+      - shelf
     restart: unless-stopped
 
   opdshelf:
@@ -49,32 +58,14 @@ services:
       # cannot resolve. It is the single most common way to end up with
       # a catalog that browses but will not download.
       BASE_URL: "${BASE_URL:-}"
-      # EPUB only: keeps the catalog to what Readium can actually open.
-      ALLOWED_EXTENSIONS: "epub"
+      # What Readium can open. CBZ is here because a comic archive
+      # dropped into books/ should show up like anything else.
+      ALLOWED_EXTENSIONS: "${ALLOWED_EXTENSIONS:-epub,cbz}"
       TZ: "${TZ:-UTC}"
       # Set WATCH=false if ./data/books lives on an SMB/NFS share.
       WATCH: "${WATCH:-true}"
-    restart: unless-stopped
-
-  discover:
-    build: ./discover
-    image: shelf-discover:latest
-    expose:
-      - "3001"
-    volumes:
-      - ./data:/data
-    environment:
-      ADMIN_USERNAME: "${ADMIN_USERNAME:-shelf}"
-      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}"
-      BASE_URL: "${BASE_URL:-}"
-      TZ: "${TZ:-UTC}"
-      # Hours between automatic pulls of new chapters. 0 turns it off.
-      SYNC_INTERVAL_HOURS: "${SYNC_INTERVAL_HOURS:-24}"
-      # Plugin searches running at once. Each is its own process.
-      DISCOVER_CONCURRENCY: "${DISCOVER_CONCURRENCY:-8}"
-      # When a volume-sized resource gets cut into one file per chapter.
-      CHAPTERIZE_MIN_BYTES: "${CHAPTERIZE_MIN_BYTES:-24576}"
-      CHAPTERIZE_MIN_SECTIONS: "${CHAPTERIZE_MIN_SECTIONS:-3}"
+    networks:
+      - shelf
     restart: unless-stopped
 
   club:
@@ -91,7 +82,16 @@ services:
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}"
       CLUB_DB: "/data/club.db"
       TZ: "${TZ:-UTC}"
+    networks:
+      - shelf
     restart: unless-stopped
+
+networks:
+  # Named rather than left to Compose's project prefix, because add-ons
+  # join it from their own compose projects and need a name they can
+  # write down.
+  shelf:
+    name: "${SHELF_NETWORK:-shelf}"
 
 volumes:
   caddy-data:

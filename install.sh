@@ -96,12 +96,9 @@ else
   . ./.env
 fi
 
+# data/ is shared: the catalog reads books from it, the club keeps its
+# database in it, and an add-on like shelf-novels writes EPUBs into it.
 mkdir -p data/books
-[ -f data/library.txt ] || cat > data/library.txt <<'TXT'
-# One novel per line, as `plugin:path` — but you should not need to
-# edit this by hand. Use the Discover tab in the app; it writes here.
-TXT
-[ -f data/sources.txt ] || cp sources.txt data/sources.txt 2>/dev/null || true
 
 # --- up ----------------------------------------------------------------
 
@@ -130,9 +127,14 @@ printf '  Catalog    %s\n' "${BASE_URL:-http://127.0.0.1:${OPDS_PORT:-3000}}"
 printf '  Username   %s\n' "${ADMIN_USERNAME:-shelf}"
 printf '  Password   %s\n' "${ADMIN_PASSWORD}"
 printf '\n'
-printf '  Pair your iPhone by opening this page and pointing the Camera\n'
-printf '  at the code:\n\n'
-printf '      %s/discover/setup\n' "${BASE_URL:-http://127.0.0.1:${OPDS_PORT:-3000}}"
+printf '  Add it in the app: Settings -> Add a source, with the three\n'
+printf '  values above.\n'
 printf '\n'
-printf '  New chapters are pulled every %s hours. Nothing to schedule.\n' "${SYNC_INTERVAL_HOURS:-24}"
+printf '  This is the core: a catalog over data/books, and the club. To\n'
+printf '  go and FIND books, install a fetcher beside it:\n\n'
+printf '      light novels   https://github.com/Luqman2003/shelf-novels\n'
+printf '      manga          https://github.com/Suwayomi/Suwayomi-Server\n'
+printf '\n'
+printf '  shelf-novels also brings a QR pairing page, so you only type\n'
+printf '  the password once.\n'
 printf '\n'
