@@ -258,6 +258,39 @@ async function route(req, res, url) {
     });
   }
 
+  // --- leaving -----------------------------------------------------
+  const leaveMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/membership$/);
+  if (req.method === "DELETE" && leaveMatch) {
+    const me = member(req);
+    if (!me || me.club_id !== leaveMatch[1]) return fail(res, 401, "member token required");
+
+    // An owner leaving while others are still here would strand the
+    // club: nobody left could invite, and the roster would outlive the
+    // only person able to manage it. Refused with a reason rather than
+    // silently reshuffling who is in charge.
+    if (me.role === "owner") {
+      const others = db
+        .prepare("SELECT COUNT(*) AS n FROM member WHERE club_id = ? AND id != ?")
+        .get(me.club_id, me.id).n;
+      if (others > 0) {
+        return fail(res, 409, "the owner cannot leave while other members remain");
+      }
+    }
+
+    db.prepare("DELETE FROM member WHERE id = ?").run(me.id);
+
+    // The last person out takes the club with them, rather than
+    // leaving an empty room and its invites alive on someone's disk.
+    const left = db
+      .prepare("SELECT COUNT(*) AS n FROM member WHERE club_id = ?")
+      .get(me.club_id).n;
+    if (left === 0) {
+      db.prepare("DELETE FROM club WHERE id = ?").run(me.club_id);
+    }
+
+    return send(res, 200, { left: true, clubDeleted: left === 0 });
+  }
+
   // --- who am I ----------------------------------------------------
   if (req.method === "GET" && path === "/me") {
     const me = member(req);

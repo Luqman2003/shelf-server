@@ -166,6 +166,30 @@ const main = async () => {
     const third = await call(base, "POST", "/join", { body: { code, displayName: "Third" } });
     check("third use is refused", third.status === 410, `got ${third.status}`);
 
+    // --- leaving actually leaves -----------------------------------
+    const beforeLeave = await call(base, "GET", `/clubs/${clubId}`, { token: ownerToken });
+    const countBefore = beforeLeave.body.members?.length ?? 0;
+
+    const left = await call(base, "DELETE", `/clubs/${clubId}/membership`, { token: memberToken });
+    check("a member can leave", left.status === 200, `got ${left.status}`);
+
+    const afterLeave = await call(base, "GET", `/clubs/${clubId}`, { token: ownerToken });
+    check(
+      "the roster drops them",
+      (afterLeave.body.members?.length ?? 0) === countBefore - 1,
+      `${countBefore} -> ${afterLeave.body.members?.length}`
+    );
+
+    const ghost = await call(base, "GET", "/me", { token: memberToken });
+    check("their token stops working", ghost.status === 401, `got ${ghost.status}`);
+
+    const ownerOut = await call(base, "DELETE", `/clubs/${clubId}/membership`, { token: ownerToken });
+    check(
+      "the owner cannot abandon a club with members in it",
+      ownerOut.status === 409,
+      `got ${ownerOut.status}`
+    );
+
     // --- rate limiting ---------------------------------------------
     let limited = false;
     for (let i = 0; i < 15; i++) {
