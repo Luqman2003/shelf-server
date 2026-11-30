@@ -69,6 +69,48 @@ You can also edit `library.txt` by hand, one novel per line as
 docker compose exec discover lnreader search "mushoku tensei" --lang English
 ```
 
+## Volumes that arrive as one chapter
+
+Sources disagree about what a "chapter" is. Most list one per chapter,
+and the EPUB that comes back is laid out the way you would expect. Some
+list one per *volume*, and that book arrives as a handful of 450 KB
+spine files with one table-of-contents entry each — the real chapters
+sitting inside as `<h2>` headings with no ids, so nothing can link to
+them. Classroom of the Elite is one of these: 68 entries for a series
+with over a thousand chapters.
+
+After every follow and every sync, `chapterize.mjs` cuts those
+resources at their heading boundaries into one resource per chapter and
+rewrites the manifest, spine, navigation document and NCX to match.
+Nothing is discarded — text before the first heading stays with the
+first section — and books that are already per-chapter are left alone.
+
+```
+Vol. 01: Light Novel Volume 1          V1 Chapter 1 - Prologue : The Structure…
+Vol. 02: Light Novel Volume 2    ->    V1 Chapter 2: Welcome to the School Life…
+Vol. 03: Light Novel Volume 3          V1 Chapter 3: The Students of D Class
+```
+
+Splitting into separate **resources** rather than adding `#fragment`
+anchors is deliberate. Positions in a Readium publication are grouped
+by spine resource, which is what lets the app name the chapter you are
+scrubbing to. Fragments inside one file would all share that file's
+position range, and every chapter in a volume would report the same
+name.
+
+Two knobs, both in `.env`. A resource is cut up only if it is at least
+`CHAPTERIZE_MIN_BYTES` **and** has at least `CHAPTERIZE_MIN_SECTIONS`
+headings. The heading count is the real test — a source that publishes
+per chapter gives one heading per file — and the size is a guard
+against cutting a single long chapter at its scene breaks. Run it by
+hand over a folder or one book:
+
+```bash
+docker compose exec discover node chapterize.mjs /data/books
+```
+
+It is safe to re-run: a rewritten book is marked and skipped.
+
 ## The discover API
 
 Six endpoints, under `/discover`. Anything that implements them is a

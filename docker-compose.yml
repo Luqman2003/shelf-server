@@ -70,6 +70,9 @@ services:
       SYNC_INTERVAL_HOURS: "${SYNC_INTERVAL_HOURS:-24}"
       # Plugin searches running at once. Each is its own process.
       DISCOVER_CONCURRENCY: "${DISCOVER_CONCURRENCY:-8}"
+      # When a volume-sized resource gets cut into one file per chapter.
+      CHAPTERIZE_MIN_BYTES: "${CHAPTERIZE_MIN_BYTES:-24576}"
+      CHAPTERIZE_MIN_SECTIONS: "${CHAPTERIZE_MIN_SECTIONS:-3}"
     restart: unless-stopped
 
 volumes:

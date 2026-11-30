@@ -27,7 +27,9 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { appendFile, readFile } from "node:fs/promises";
+import { basename } from "node:path";
 import QRCode from "qrcode";
+import { chapterizeDir } from "./chapterize.mjs";
 
 const PORT = Number(process.env.DISCOVER_PORT || 3001);
 const HOST = process.env.DISCOVER_HOST || "127.0.0.1";
@@ -397,6 +399,7 @@ async function runFollow(job, parsed) {
       job.partial = true;
       job.warning = failures[failures.length - 1];
     }
+    await splitVolumes(job);
     return;
   }
 
@@ -407,11 +410,37 @@ async function runFollow(job, parsed) {
     job.warning =
       failures[failures.length - 1] ||
       `lnreader exited ${code}, but the EPUB was written`;
+    await splitVolumes(job);
     return;
   }
   throw new Error(
     failures[failures.length - 1] || `lnreader follow exited ${code} and wrote nothing`
   );
+}
+
+// ------------------------------------------------------ chapter splitting
+
+/// Cuts volume-sized resources into one per chapter, in place.
+///
+/// Some sources publish a whole volume as a single "chapter", so the
+/// EPUB arrives with one spine file and one table-of-contents entry per
+/// volume — the real chapters sitting inside as headings nothing can
+/// link to. This rewrites those books so the contents list and the
+/// reader's chapter labels work the way they do for a source that
+/// publishes per chapter.
+///
+/// Never fatal. A book that cannot be rewritten is still the book the
+/// CLI just delivered, and refusing to report a successful download
+/// over a navigation nicety would be the wrong trade.
+async function splitVolumes(job) {
+  try {
+    const done = await chapterizeDir(BOOKS_DIR);
+    for (const r of done) {
+      note(job, `split ${basename(r.path)}: ${r.resources} volume(s) -> ${r.chapters} chapters`);
+    }
+  } catch (error) {
+    note(job, `chapterize skipped: ${error.message}`);
+  }
 }
 
 // ---------------------------------------------------------- nightly sync
@@ -444,6 +473,7 @@ async function syncAll() {
         const t = line.trim();
         if (t) note(job, t);
     }
+    if (code === 0) await splitVolumes(job);
     job.state = code === 0 ? "done" : "error";
     job.error = code === 0 ? null : `lnreader update exited ${code}`;
     job.finishedAt = Date.now();

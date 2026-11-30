@@ -43,8 +43,39 @@ echo "==> library: $BOOKS_DIR"
 # Novels already followed, so a re-run does not re-add them.
 followed=$("${LNREADER[@]}" list --json 2>/dev/null || echo '[]')
 
+# Expanded through `${a[@]+...}` at the call sites below: a bare
+# `"${a[@]}"` on an empty array is an unbound variable under `set -u` on
+# bash 3.2, which is what macOS still ships. Linux bash 5 does not care,
+# so this only ever bit someone running the script standalone on a Mac.
 follow_args=()
 [[ -n "$SPLIT" ]] && follow_args+=(--split "$SPLIT")
+
+# lnreader exits non-zero if *any* chapter failed, even when it went on
+# to build the EPUB and said so — "65 of 67 new chapters delivered; 2
+# failed and will be retried next update". On scraped sources that is
+# the ordinary outcome, not a failure: the book is on the shelf and the
+# stragglers arrive next run.
+#
+# Under `set -e` that exit code ended the script. One flaky novel took
+# the whole run with it — the novels after it in library.txt were never
+# fetched, the update never ran, the EPUBs were never split — and
+# systemd then painted the unit red over a sync that had done its job.
+#
+# So exit codes are collected here rather than obeyed. A run fails only
+# on the things that genuinely stop it, which are checked up front.
+partial=0
+
+lnreader() {
+  local label=$1
+  shift
+  local code=0
+  "$@" || code=$?
+  if (( code != 0 )); then
+    partial=$((partial + 1))
+    echo "    ! $label exited $code — partial, continuing"
+  fi
+  return 0
+}
 
 added=0
 while IFS= read -r line || [[ -n "$line" ]]; do
@@ -58,16 +89,38 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   fi
 
   echo "--> follow: $line"
-  "${LNREADER[@]}" follow "$line" --out "$BOOKS_DIR" "${follow_args[@]}"
+  lnreader "follow $line" "${LNREADER[@]}" follow "$line" --out "$BOOKS_DIR" ${follow_args[@]+"${follow_args[@]}"}
   added=$((added + 1))
 done < "$LIBRARY_FILE"
 
 echo "==> followed $added new novel(s)"
 
 # Fetch new chapters for everything and rebuild the EPUBs.
+#
+# There used to be a `|| "${LNREADER[@]}" update --all` fallback here.
+# It was worse than useless: the same command that had just failed, run
+# again without `--out "$BOOKS_DIR"`, so a retry that did succeed wrote
+# the books somewhere else entirely and the catalog never saw them.
 echo "==> update --all"
-"${LNREADER[@]}" update --all --out "$BOOKS_DIR" "${follow_args[@]}" || \
-  "${LNREADER[@]}" update --all
+lnreader "update --all" "${LNREADER[@]}" update --all --out "$BOOKS_DIR" ${follow_args[@]+"${follow_args[@]}"}
+
+# Some sources publish a whole volume as one "chapter", which lands as a
+# single spine file holding twenty chapters and a table of contents with
+# one entry per volume. This cuts those books at their headings. It only
+# touches books that need it, and running it twice is a no-op.
+#
+# Needs fflate, which lives in discover/node_modules; the compose stack
+# has it in the image. Standalone, install it once and this step starts
+# working — it is a navigation nicety, not part of fetching the book, so
+# not having it is a note rather than a failure.
+echo "==> chapters"
+if ! node "$(dirname "$0")/discover/chapterize.mjs" "$BOOKS_DIR" 2>/dev/null; then
+  echo "    skipped (run: npm install --prefix discover)"
+fi
+
+if (( partial > 0 )); then
+  echo "==> $partial step(s) reported failed chapters; they retry next run"
+fi
 
 echo "==> done. EPUBs in $BOOKS_DIR:"
 find "$BOOKS_DIR" -maxdepth 2 -name '*.epub' -print0 2>/dev/null \
