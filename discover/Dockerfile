@@ -15,7 +15,7 @@ WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev --no-fund --no-audit
 
-COPY server.mjs chapterize.mjs ./
+COPY server.mjs chapterize.mjs stamp.mjs ./
 
 # Everything the shim owns lives under /data, which is a volume: the
 # books, library.txt, the shortlist, and lnreader's own caches. Nothing

@@ -122,6 +122,13 @@ if (( partial > 0 )); then
   echo "==> $partial step(s) reported failed chapters; they retry next run"
 fi
 
+# Record which source each book came from, so anything shared between
+# people can agree on which text it is pointing at.
+echo "==> source refs"
+if ! node "$(dirname "$0")/discover/stamp.mjs" 2>/dev/null; then
+  echo "    skipped (run: npm install --prefix discover)"
+fi
+
 echo "==> done. EPUBs in $BOOKS_DIR:"
 find "$BOOKS_DIR" -maxdepth 2 -name '*.epub' -print0 2>/dev/null \
   | xargs -0 -I{} sh -c 'printf "    %6s  %s\n" "$(du -h "{}" | cut -f1)" "$(basename "{}")"'

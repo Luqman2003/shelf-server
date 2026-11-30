@@ -30,6 +30,7 @@ import { appendFile, readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import QRCode from "qrcode";
 import { chapterizeDir } from "./chapterize.mjs";
+import { stampAll } from "./stamp.mjs";
 
 const PORT = Number(process.env.DISCOVER_PORT || 3001);
 const HOST = process.env.DISCOVER_HOST || "127.0.0.1";
@@ -440,6 +441,17 @@ async function splitVolumes(job) {
     }
   } catch (error) {
     note(job, `chapterize skipped: ${error.message}`);
+  }
+
+  // After the split, because that rewrites the package document too and
+  // a book should not be stamped twice in one pass.
+  try {
+    const stamped = await stampAll({ bin: process.env.LNREADER_BIN });
+    for (const r of stamped) {
+      note(job, `stamped ${basename(r.path)}: ${r.ref}`);
+    }
+  } catch (error) {
+    note(job, `stamp skipped: ${error.message}`);
   }
 }
 
