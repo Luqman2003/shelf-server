@@ -127,7 +127,11 @@ printf '  Catalog    %s\n' "${BASE_URL:-http://127.0.0.1:${OPDS_PORT:-3000}}"
 printf '  Username   %s\n' "${ADMIN_USERNAME:-shelf}"
 printf '  Password   %s\n' "${ADMIN_PASSWORD}"
 printf '\n'
-printf '  Add it in the app: Settings -> Add a source, with the three\n'
+printf '  Pair a phone by opening this page and pointing the Camera at\n'
+printf '  the code (it asks for the username and password above):\n\n'
+printf '      %s/setup\n' "${BASE_URL:-http://127.0.0.1:${OPDS_PORT:-3000}}"
+printf '\n'
+printf '  Or add it by hand: Settings -> Add a source, with the three\n'
 printf '  values above.\n'
 printf '\n'
 printf '  This is the core: a catalog over data/books, and the club. To\n'

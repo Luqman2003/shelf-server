@@ -75,12 +75,18 @@ services:
       - "3002"
     volumes:
       - ./data:/data
+      # The pairing page. Read-only and outside the image, so editing
+      # it is an edit, not a rebuild.
+      - ./web:/web:ro
     environment:
-      # Authorises creating a club, and nothing else. Members never see
-      # it; they get their own token when they join.
+      # Authorises creating a club and reading the pairing page, and
+      # nothing else. Members never see it; they get their own token
+      # when they join.
       ADMIN_USERNAME: "${ADMIN_USERNAME:-shelf}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}"
       CLUB_DB: "/data/club.db"
+      # What the pairing page tells the phone to connect to.
+      BASE_URL: "${BASE_URL:-}"
       TZ: "${TZ:-UTC}"
     networks:
       - shelf

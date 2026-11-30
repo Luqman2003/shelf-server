@@ -35,6 +35,14 @@
 		reverse_proxy club:3002
 	}
 
+	# Pairing. `handle`, not `handle_path`, because the club serves this
+	# at /setup and not at the root. It is the club rather than a static
+	# file here on purpose: the page shows the host password, so it goes
+	# behind the same credential as everything else.
+	handle /setup* {
+		reverse_proxy club:3002
+	}
+
 	handle {
 		reverse_proxy opdshelf:3000
 	}

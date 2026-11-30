@@ -20,12 +20,16 @@
 // careful about.
 
 import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 
 const PORT = Number(process.env.CLUB_PORT || 3002);
 const HOST = process.env.CLUB_HOST || "127.0.0.1";
 const DB_PATH = process.env.CLUB_DB || `${process.env.DATA_DIR || "/data"}/club.db`;
+// The pairing page, and the origin it tells the phone to use.
+const WEB_DIR = process.env.WEB_DIR || "/web";
+const BASE_URL = (process.env.BASE_URL || "").replace(/\/+$/, "");
 
 // The host's own credential, the same one that fronts the catalog. It
 // authorises creating a club and nothing else; members never see it.
@@ -194,11 +198,73 @@ function tooManyAttempts(key, max = 10, windowMs = 10 * 60 * 1000) {
 
 // ------------------------------------------------------------ routes
 
+/// `"` and `&` would otherwise end an attribute or start an entity.
+/// The generated password is alphanumeric, but a hand-edited one is
+/// whatever someone typed.
+function escapeHTML(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+async function servePairing(req, res, path) {
+  const file = path === "/setup" ? "setup.html" : "qrcode.js";
+  let body;
+  try {
+    body = await readFile(`${WEB_DIR}/${file}`, "utf8");
+  } catch {
+    return fail(res, 500, "the pairing page is not installed on this server");
+  }
+
+  if (file === "setup.html") {
+    // Falls back to the Host header so this is still right on a LAN
+    // address, where BASE_URL is often left blank.
+    const origin = BASE_URL || `http://${req.headers.host || "localhost:3000"}`;
+    body = body
+      .replaceAll("__SHELF_URL__", escapeHTML(origin))
+      .replaceAll("__SHELF_USER__", escapeHTML(ADMIN_USER))
+      .replaceAll("__SHELF_PASS__", escapeHTML(ADMIN_PASSWORD));
+  }
+
+  res.writeHead(200, {
+    "content-type": file.endsWith(".js")
+      ? "text/javascript; charset=utf-8"
+      : "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "content-length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
 async function route(req, res, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/";
 
   if (req.method === "GET" && path === "/healthz") {
     return send(res, 200, { ok: true });
+  }
+
+  // --- pairing ------------------------------------------------------
+  //
+  // This page shows the host password, so it sits behind the host
+  // credential. Everything else on the tailnet is already reachable by
+  // anyone on it; the password is the one thing that should not be.
+  //
+  // It lives here rather than with a fetcher because pairing a phone
+  // to this server is a property of the server, not of whatever
+  // happens to be filling its shelves. The QR is drawn in the browser,
+  // so this adds no dependency.
+  if (req.method === "GET" && (path === "/setup" || path === "/setup/qrcode.js")) {
+    if (!isHost(req)) {
+      res.writeHead(401, {
+        "www-authenticate": 'Basic realm="Shelf", charset="UTF-8"',
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      return res.end("host credentials required\n");
+    }
+    return servePairing(req, res, path);
   }
 
   // --- the host creates a club -------------------------------------
