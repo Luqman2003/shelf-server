@@ -71,6 +71,33 @@ db.exec(`
     created_at  INTEGER NOT NULL
   );
 
+  -- A thread is one passage somebody wanted to talk about.
+  --
+  -- The anchor is stored as JSON and never interpreted here: what makes
+  -- a passage findable is a question about the book, and the book is on
+  -- the member's own device. The server's job is to keep the anchor
+  -- exactly as it was written and hand it back, so a reader can match
+  -- it against their own copy. Storing a chapter and a progression
+  -- beside the quote is what lets a client narrow the search before it
+  -- starts, and order threads it cannot place at all.
+  CREATE TABLE IF NOT EXISTS thread (
+    id          TEXT PRIMARY KEY,
+    club_id     TEXT NOT NULL REFERENCES club(id) ON DELETE CASCADE,
+    anchor      TEXT NOT NULL,
+    created_by  TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS comment (
+    id         TEXT PRIMARY KEY,
+    thread_id  TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+    member_id  TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS thread_by_club ON thread(club_id);
+  CREATE INDEX IF NOT EXISTS comment_by_thread ON comment(thread_id);
   CREATE INDEX IF NOT EXISTS member_by_club ON member(club_id);
   CREATE INDEX IF NOT EXISTS invite_by_club ON invite(club_id);
 `);
@@ -291,6 +318,99 @@ async function route(req, res, url) {
     return send(res, 200, { left: true, clubDeleted: left === 0 });
   }
 
+  // --- threads on passages -----------------------------------------
+  const threadsMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/threads$/);
+
+  if (req.method === "POST" && threadsMatch) {
+    const me = member(req);
+    if (!me || me.club_id !== threadsMatch[1]) return fail(res, 401, "member token required");
+
+    const body = await readJSON(req);
+    const text = String(body.body ?? "").trim();
+    const anchor = body.anchor;
+
+    if (!text) return fail(res, 400, "a comment needs something in it");
+    if (text.length > 4000) return fail(res, 400, "that comment is too long");
+
+    // `exact` is the passage itself and the only part that can find it
+    // again in somebody else's copy. Without it there is nothing to
+    // match on, and a thread that cannot be placed is just a note.
+    if (!anchor || typeof anchor !== "object" || !String(anchor.exact ?? "").trim()) {
+      return fail(res, 400, "anchor.exact is required");
+    }
+
+    const threadID = id();
+    const now_ = now();
+    db.prepare(
+      "INSERT INTO thread (id, club_id, anchor, created_by, created_at) VALUES (?, ?, ?, ?, ?)"
+    ).run(threadID, me.club_id, JSON.stringify(anchor), me.id, now_);
+    db.prepare(
+      "INSERT INTO comment (id, thread_id, member_id, body, created_at) VALUES (?, ?, ?, ?, ?)"
+    ).run(id(), threadID, me.id, text, now_);
+
+    return send(res, 201, { thread: threadFor(threadID) });
+  }
+
+  if (req.method === "GET" && threadsMatch) {
+    const me = member(req);
+    if (!me || me.club_id !== threadsMatch[1]) return fail(res, 401, "member token required");
+
+    // Every thread in the book at once, rather than a request per
+    // chapter. A request each time a chapter opens tells the host which
+    // chapter you are on and when, which is a reading diary kept on
+    // someone else's machine; one request on open tells them only that
+    // you opened the book.
+    const rows = db
+      .prepare("SELECT id FROM thread WHERE club_id = ? ORDER BY created_at")
+      .all(me.club_id);
+    return send(res, 200, { threads: rows.map((r) => threadFor(r.id)) });
+  }
+
+  const commentMatch = path.match(/^\/threads\/([A-Za-z0-9_-]+)\/comments$/);
+  if (req.method === "POST" && commentMatch) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+
+    const thread = db
+      .prepare("SELECT id, club_id FROM thread WHERE id = ?")
+      .get(commentMatch[1]);
+    if (!thread || thread.club_id !== me.club_id) return fail(res, 404, "no such thread");
+
+    const body = await readJSON(req);
+    const text = String(body.body ?? "").trim();
+    if (!text) return fail(res, 400, "a reply needs something in it");
+    if (text.length > 4000) return fail(res, 400, "that reply is too long");
+
+    db.prepare(
+      "INSERT INTO comment (id, thread_id, member_id, body, created_at) VALUES (?, ?, ?, ?, ?)"
+    ).run(id(), thread.id, me.id, text, now());
+
+    return send(res, 201, { thread: threadFor(thread.id) });
+  }
+
+  const deleteMatch = path.match(/^\/comments\/([A-Za-z0-9_-]+)$/);
+  if (req.method === "DELETE" && deleteMatch) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+
+    const row = db
+      .prepare("SELECT id, member_id FROM comment WHERE id = ?")
+      .get(deleteMatch[1]);
+    if (!row) return fail(res, 404, "no such comment");
+    // Your own words only. An owner who could delete anyone's would be
+    // a moderator, which is a different thing from whoever happens to
+    // run the server.
+    if (row.member_id !== me.id) return fail(res, 403, "that is not yours to delete");
+
+    db.prepare("DELETE FROM comment WHERE id = ?").run(row.id);
+
+    // A thread is the passage plus what was said about it; with nothing
+    // said, there is no thread.
+    db.exec("DELETE FROM thread WHERE id NOT IN (SELECT thread_id FROM comment)");
+
+    return send(res, 200, { deleted: true });
+  }
+
   // --- who am I ----------------------------------------------------
   if (req.method === "GET" && path === "/me") {
     const me = member(req);
@@ -326,6 +446,47 @@ async function route(req, res, url) {
   }
 
   return fail(res, 404, "no such endpoint");
+}
+
+/// One thread with its comments, as the app wants it.
+///
+/// Display names are resolved here rather than shipped as member ids:
+/// the app should never need a second request to know who said
+/// something, and a member id is of no use to it otherwise.
+function threadFor(threadID) {
+  const t = db
+    .prepare("SELECT id, anchor, created_at FROM thread WHERE id = ?")
+    .get(threadID);
+  if (!t) return null;
+
+  const comments = db
+    .prepare(
+      `SELECT c.id, c.body, c.created_at, m.display_name
+       FROM comment c LEFT JOIN member m ON m.id = c.member_id
+       WHERE c.thread_id = ? ORDER BY c.created_at`
+    )
+    .all(threadID);
+
+  let anchor = {};
+  try {
+    anchor = JSON.parse(t.anchor);
+  } catch {
+    // Stored as written; if it cannot be read back it is of no use to
+    // anyone, but the comments still are.
+  }
+
+  return {
+    id: t.id,
+    anchor,
+    createdAt: t.created_at,
+    comments: comments.map((c) => ({
+      id: c.id,
+      body: c.body,
+      createdAt: c.created_at,
+      // A member who has left keeps their words and loses their name.
+      author: c.display_name ?? "Someone who left",
+    })),
+  };
 }
 
 // ------------------------------------------------------------ server

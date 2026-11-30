@@ -190,6 +190,80 @@ const main = async () => {
       `got ${ownerOut.status}`
     );
 
+    // --- threads on passages ---------------------------------------
+    // A fresh invite: the one above was minted with two uses and both
+    // are spent by the exhaustion checks.
+    const freshInvite = await call(base, "POST", `/clubs/${clubId}/invites`, {
+      token: ownerToken,
+      body: { uses: 1 },
+    });
+    const rejoin = await call(base, "POST", "/join", {
+      body: { code: freshInvite.body.code, displayName: "Reader" },
+    });
+    check("a second reader joins", rejoin.status === 201, `got ${rejoin.status}`);
+    const readerToken = rejoin.body.token;
+
+    const noAnchor = await call(base, "POST", `/clubs/${clubId}/threads`, {
+      token: ownerToken,
+      body: { body: "thoughts" },
+    });
+    check("a thread needs a passage to point at", noAnchor.status === 400, `got ${noAnchor.status}`);
+
+    const anchor = {
+      exact: "Ayanokōji said nothing.",
+      before: "The room fell quiet. ",
+      after: " Horikita frowned.",
+      chapterTitle: "V1 Chapter 2",
+      progression: 0.31,
+    };
+    const made = await call(base, "POST", `/clubs/${clubId}/threads`, {
+      token: ownerToken,
+      body: { anchor, body: "This line is the whole character." },
+    });
+    check("a thread is created", made.status === 201, `got ${made.status}`);
+    const threadId = made.body.thread?.id;
+    check(
+      "the anchor comes back exactly as written",
+      made.body.thread?.anchor?.exact === anchor.exact
+        && made.body.thread?.anchor?.before === anchor.before
+        && made.body.thread?.anchor?.progression === anchor.progression,
+      JSON.stringify(made.body.thread?.anchor)
+    );
+    check(
+      "the first comment is attributed by name",
+      made.body.thread?.comments?.[0]?.author === "Luqman",
+      JSON.stringify(made.body.thread?.comments)
+    );
+
+    const replied = await call(base, "POST", `/threads/${threadId}/comments`, {
+      token: readerToken,
+      body: { body: "Agreed, and it pays off in volume 4." },
+    });
+    check("another member can reply", replied.status === 201, `got ${replied.status}`);
+    check("the thread carries both", replied.body.thread?.comments?.length === 2);
+
+    const listed = await call(base, "GET", `/clubs/${clubId}/threads`, { token: readerToken });
+    check("threads come back for the whole book at once", listed.body.threads?.length === 1);
+
+    const outsider = await call(base, "GET", `/clubs/${clubId}/threads`, { token: "nope" });
+    check("a stranger cannot read them", outsider.status === 401, `got ${outsider.status}`);
+
+    const theirComment = replied.body.thread.comments.find((c) => c.author === "Reader");
+    const notYours = await call(base, "DELETE", `/comments/${theirComment.id}`, { token: ownerToken });
+    check("the owner cannot delete someone else's words", notYours.status === 403, `got ${notYours.status}`);
+
+    const mine = await call(base, "DELETE", `/comments/${theirComment.id}`, { token: readerToken });
+    check("you can delete your own", mine.status === 200, `got ${mine.status}`);
+
+    const afterDelete = await call(base, "GET", `/clubs/${clubId}/threads`, { token: ownerToken });
+    check("the thread survives while a comment remains", afterDelete.body.threads?.length === 1);
+
+    const first = afterDelete.body.threads[0].comments[0];
+    await call(base, "DELETE", `/comments/${first.id}`, { token: ownerToken });
+    const empty = await call(base, "GET", `/clubs/${clubId}/threads`, { token: ownerToken });
+    check("an empty thread goes with its last comment", empty.body.threads?.length === 0,
+      JSON.stringify(empty.body.threads));
+
     // --- rate limiting ---------------------------------------------
     let limited = false;
     for (let i = 0; i < 15; i++) {
