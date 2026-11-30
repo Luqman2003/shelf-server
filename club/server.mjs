@@ -1,0 +1,320 @@
+#!/usr/bin/env node
+// Shelf — book clubs: accounts and invites.
+//
+// A club is a group of people reading the same book and talking about
+// passages in it. The books stay where they are: every member keeps
+// their own copy on their own server, and this holds only the things
+// that are inherently shared — who is in the club, which edition it
+// reads, and (next) the comments.
+//
+// It runs apart from the discover shim on purpose. That one spawns
+// scrapers and writes library.txt, and the people connecting here are
+// not the person who owns the box. A mistake in this service should not
+// be able to reach that one, so they do not share a process.
+//
+// What makes a club work at all is the source ref: `plugin:path`, the
+// identity stamped into every EPUB this pipeline builds. Two people
+// holding the same ref hold the same words, and a comment on a passage
+// means the same thing to both of them. Two people holding the same
+// *title* from different sources do not, which is the case this is
+// careful about.
+
+import { createServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
+
+const PORT = Number(process.env.CLUB_PORT || 3002);
+const HOST = process.env.CLUB_HOST || "127.0.0.1";
+const DB_PATH = process.env.CLUB_DB || `${process.env.DATA_DIR || "/data"}/club.db`;
+
+// The host's own credential, the same one that fronts the catalog. It
+// authorises creating a club and nothing else; members never see it.
+const ADMIN_USER = process.env.ADMIN_USERNAME || "shelf";
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
+
+// ------------------------------------------------------------- store
+
+const db = new DatabaseSync(DB_PATH);
+db.exec("PRAGMA journal_mode = WAL");
+db.exec("PRAGMA foreign_keys = ON");
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS club (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    source_ref  TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+  );
+
+  -- A member is a person *in one club*. Someone who joins two clubs is
+  -- two rows with no link between them: the display name they chose
+  -- here is the only thing this server knows about them, and nothing
+  -- assembles an identity across clubs. That is the whole privacy
+  -- model, and it only holds if there is no account table above this.
+  CREATE TABLE IF NOT EXISTS member (
+    id           TEXT PRIMARY KEY,
+    club_id      TEXT NOT NULL REFERENCES club(id) ON DELETE CASCADE,
+    display_name TEXT NOT NULL,
+    token_hash   TEXT NOT NULL UNIQUE,
+    role         TEXT NOT NULL,
+    joined_at    INTEGER NOT NULL
+  );
+
+  -- Invites are stored hashed for the same reason tokens are: the file
+  -- is a backup away from somewhere else, and a leaked invite is a
+  -- stranger in the club.
+  CREATE TABLE IF NOT EXISTS invite (
+    code_hash   TEXT PRIMARY KEY,
+    club_id     TEXT NOT NULL REFERENCES club(id) ON DELETE CASCADE,
+    uses_left   INTEGER NOT NULL,
+    expires_at  INTEGER,
+    created_at  INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS member_by_club ON member(club_id);
+  CREATE INDEX IF NOT EXISTS invite_by_club ON invite(club_id);
+`);
+
+// -------------------------------------------------------------- bits
+
+const now = () => Date.now();
+const id = () => randomBytes(9).toString("base64url");
+const secret = () => randomBytes(24).toString("base64url");
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+
+/// Compares two strings without leaking where they stop matching.
+function sameSecret(a, b) {
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  if (x.length !== y.length) return false;
+  return timingSafeEqual(x, y);
+}
+
+/// An invite code a person has to read off a screen and type into a
+/// phone. Digits and letters that cannot be confused for each other:
+/// no O/0, no I/1/l.
+const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+function inviteCode() {
+  const bytes = randomBytes(12);
+  let out = "";
+  for (let i = 0; i < 12; i++) {
+    if (i === 4 || i === 8) out += "-";
+    out += ALPHABET[bytes[i] % ALPHABET.length];
+  }
+  return out;
+}
+
+// ---------------------------------------------------------- requests
+
+function send(res, status, body) {
+  const json = JSON.stringify(body ?? {});
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(json),
+    // Nothing here should sit in a shared cache.
+    "cache-control": "no-store",
+  });
+  res.end(json);
+}
+
+const fail = (res, status, error) => send(res, status, { error });
+
+async function readJSON(req, limit = 64 * 1024) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error("body too large");
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+/// The host, by the credential that already fronts the catalog.
+function isHost(req) {
+  if (!ADMIN_PASSWORD) return false;
+  const header = req.headers.authorization || "";
+  if (!header.startsWith("Basic ")) return false;
+  const [user, ...rest] = Buffer.from(header.slice(6), "base64").toString("utf8").split(":");
+  return sameSecret(user, ADMIN_USER) && sameSecret(rest.join(":"), ADMIN_PASSWORD);
+}
+
+/// The member a bearer token belongs to, or null.
+///
+/// Looked up by hash, so the token itself is never stored and a dump of
+/// this file does not let anyone speak as a member.
+function member(req) {
+  const header = req.headers.authorization || "";
+  if (!header.startsWith("Bearer ")) return null;
+  const row = db
+    .prepare("SELECT id, club_id, display_name, role FROM member WHERE token_hash = ?")
+    .get(hash(header.slice(7).trim()));
+  return row ?? null;
+}
+
+// Joining is the one unauthenticated write, so it is the one worth
+// slowing down: a code is 12 characters from a 31-letter alphabet, and
+// without a limit a patient script could work through them.
+const attempts = new Map();
+function tooManyAttempts(key, max = 10, windowMs = 10 * 60 * 1000) {
+  const cutoff = now() - windowMs;
+  const recent = (attempts.get(key) ?? []).filter((t) => t > cutoff);
+  recent.push(now());
+  attempts.set(key, recent);
+  return recent.length > max;
+}
+
+// ------------------------------------------------------------ routes
+
+async function route(req, res, url) {
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+
+  if (req.method === "GET" && path === "/healthz") {
+    return send(res, 200, { ok: true });
+  }
+
+  // --- the host creates a club -------------------------------------
+  if (req.method === "POST" && path === "/clubs") {
+    if (!isHost(req)) return fail(res, 401, "host credentials required");
+
+    const body = await readJSON(req);
+    const name = String(body.name ?? "").trim();
+    const sourceRef = String(body.sourceRef ?? "").trim();
+    if (!name) return fail(res, 400, "name is required");
+    // The ref is what makes two people's copies comparable. A club
+    // without one is a club whose comments cannot be placed.
+    if (!/^[^\s:]+:\S+$/.test(sourceRef)) {
+      return fail(res, 400, "sourceRef must look like plugin:path");
+    }
+
+    const clubId = id();
+    const token = secret();
+    db.prepare("INSERT INTO club (id, name, source_ref, created_at) VALUES (?, ?, ?, ?)")
+      .run(clubId, name, sourceRef, now());
+    db.prepare(
+      "INSERT INTO member (id, club_id, display_name, token_hash, role, joined_at) VALUES (?, ?, ?, ?, ?, ?)"
+    ).run(id(), clubId, String(body.displayName ?? "Host").trim() || "Host", hash(token), "owner", now());
+
+    return send(res, 201, { club: { id: clubId, name, sourceRef }, token });
+  }
+
+  // --- an owner mints an invite ------------------------------------
+  const inviteMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/invites$/);
+  if (req.method === "POST" && inviteMatch) {
+    const me = member(req);
+    if (!me || me.club_id !== inviteMatch[1]) return fail(res, 401, "member token required");
+    if (me.role !== "owner") return fail(res, 403, "only the owner can invite");
+
+    const body = await readJSON(req);
+    const uses = Math.min(Math.max(Number(body.uses ?? 1), 1), 50);
+    const hours = Number(body.expiresInHours ?? 24 * 7);
+    const expiresAt = hours > 0 ? now() + hours * 3600_000 : null;
+
+    const code = inviteCode();
+    db.prepare(
+      "INSERT INTO invite (code_hash, club_id, uses_left, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"
+    ).run(hash(code), me.club_id, uses, expiresAt, now());
+
+    // Returned once and never recoverable: only its hash is kept.
+    return send(res, 201, { code, uses, expiresAt });
+  }
+
+  // --- someone joins -----------------------------------------------
+  if (req.method === "POST" && path === "/join") {
+    const body = await readJSON(req);
+    const code = String(body.code ?? "").trim().toUpperCase();
+    const displayName = String(body.displayName ?? "").trim();
+
+    if (tooManyAttempts("join")) return fail(res, 429, "too many attempts, try later");
+    if (!displayName) return fail(res, 400, "displayName is required");
+    if (displayName.length > 40) return fail(res, 400, "displayName is too long");
+
+    const row = db
+      .prepare("SELECT code_hash, club_id, uses_left, expires_at FROM invite WHERE code_hash = ?")
+      .get(hash(code));
+    if (!row) return fail(res, 404, "no such invite");
+    if (row.expires_at && row.expires_at < now()) return fail(res, 410, "invite expired");
+    if (row.uses_left < 1) return fail(res, 410, "invite used up");
+
+    const club = db
+      .prepare("SELECT id, name, source_ref FROM club WHERE id = ?")
+      .get(row.club_id);
+    if (!club) return fail(res, 404, "club is gone");
+
+    const token = secret();
+    db.prepare(
+      "INSERT INTO member (id, club_id, display_name, token_hash, role, joined_at) VALUES (?, ?, ?, ?, ?, ?)"
+    ).run(id(), club.id, displayName, hash(token), "member", now());
+    db.prepare("UPDATE invite SET uses_left = uses_left - 1 WHERE code_hash = ?").run(row.code_hash);
+
+    // sourceRef comes back on join because it is the first thing the
+    // app needs: it checks the member's own library for that ref and,
+    // if it is missing, sends them to fetch it themselves. No book is
+    // ever transferred between members.
+    return send(res, 201, {
+      token,
+      club: { id: club.id, name: club.name, sourceRef: club.source_ref },
+    });
+  }
+
+  // --- who am I ----------------------------------------------------
+  if (req.method === "GET" && path === "/me") {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+    const club = db
+      .prepare("SELECT id, name, source_ref FROM club WHERE id = ?")
+      .get(me.club_id);
+    return send(res, 200, {
+      member: { id: me.id, displayName: me.display_name, role: me.role },
+      club: { id: club.id, name: club.name, sourceRef: club.source_ref },
+    });
+  }
+
+  // --- the club's roster -------------------------------------------
+  const clubMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)$/);
+  if (req.method === "GET" && clubMatch) {
+    const me = member(req);
+    if (!me || me.club_id !== clubMatch[1]) return fail(res, 401, "member token required");
+    const club = db
+      .prepare("SELECT id, name, source_ref FROM club WHERE id = ?")
+      .get(me.club_id);
+    const members = db
+      .prepare("SELECT display_name, role, joined_at FROM member WHERE club_id = ? ORDER BY joined_at")
+      .all(me.club_id);
+    return send(res, 200, {
+      club: { id: club.id, name: club.name, sourceRef: club.source_ref },
+      members: members.map((m) => ({
+        displayName: m.display_name,
+        role: m.role,
+        joinedAt: m.joined_at,
+      })),
+    });
+  }
+
+  return fail(res, 404, "no such endpoint");
+}
+
+// ------------------------------------------------------------ server
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url, "http://localhost");
+  route(req, res, url).catch((error) => {
+    // The message may quote the request; the client gets a shape, not
+    // an echo of what it sent.
+    console.error(`${req.method} ${url.pathname}: ${error.message}`);
+    if (!res.headersSent) fail(res, 400, "bad request");
+  });
+});
+
+// Deliberately no access log. Every request here is a person reading a
+// book, and a timestamped line per request is a reading diary kept on
+// someone else's machine. The members are told the host can see when
+// they are online — that is unavoidable, since they connect to it — but
+// this service does not write it down. Caddy in front of it does log,
+// which is worth turning off for this route if you mean it.
+server.listen(PORT, HOST, () => {
+  console.log(`club service on http://${HOST}:${PORT}`);
+  console.log(`  db: ${DB_PATH}`);
+  console.log(`  host credential: ${ADMIN_PASSWORD ? "set" : "MISSING — club creation disabled"}`);
+});

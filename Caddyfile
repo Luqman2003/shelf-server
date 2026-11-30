@@ -13,6 +13,21 @@
 		reverse_proxy discover:3001
 	}
 
+	# Book clubs. The only route other people connect to, which is why
+	# it is a separate service rather than more endpoints on the shim:
+	# the shim spawns scrapers and writes library.txt, and a mistake in
+	# club auth should not be able to reach that.
+	#
+	# Deliberately not access-logged. Every request here is a member
+	# opening a chapter, and a timestamped line per request is a reading
+	# diary kept on someone else's machine.
+	handle_path /club/* {
+		log {
+			output discard
+		}
+		reverse_proxy club:3002
+	}
+
 	handle {
 		reverse_proxy opdshelf:3000
 	}

@@ -3,6 +3,7 @@
 #   caddy      one front door on one port
 #   opdshelf   turns a folder of EPUBs into an OPDS 1.2 catalog
 #   discover   searches ~374 LNReader sources and fills that folder
+#   club       accounts and comments for reading groups
 #
 # opdshelf and discover share ./data: discover writes EPUBs and
 # library.txt, opdshelf serves what it finds there. Discover also pulls
@@ -32,6 +33,7 @@ services:
     depends_on:
       - opdshelf
       - discover
+      - club
     restart: unless-stopped
 
   opdshelf:
@@ -73,6 +75,22 @@ services:
       # When a volume-sized resource gets cut into one file per chapter.
       CHAPTERIZE_MIN_BYTES: "${CHAPTERIZE_MIN_BYTES:-24576}"
       CHAPTERIZE_MIN_SECTIONS: "${CHAPTERIZE_MIN_SECTIONS:-3}"
+    restart: unless-stopped
+
+  club:
+    build: ./club
+    image: shelf-club:latest
+    expose:
+      - "3002"
+    volumes:
+      - ./data:/data
+    environment:
+      # Authorises creating a club, and nothing else. Members never see
+      # it; they get their own token when they join.
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-shelf}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}"
+      CLUB_DB: "/data/club.db"
+      TZ: "${TZ:-UTC}"
     restart: unless-stopped
 
 volumes:

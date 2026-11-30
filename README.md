@@ -144,6 +144,44 @@ chapter failed, even after building the EPUB. A follow job reports
 `state: "done"` with `partial: true` and the warning, because the book
 is on the shelf and the missing chapters arrive on the next sync.
 
+## Book clubs
+
+A club is a group of people reading the same book and talking about
+passages in it. The books do not move: every member keeps their own
+copy on their own server, and the club holds only what is inherently
+shared — who is in it, which edition it reads, and the comments.
+
+What makes that possible is the source ref stamped into every EPUB.
+Two people holding `cotereader:/novel/cote` hold the same words, so a
+comment on a passage means the same thing to both of them. Two people
+holding the same *title* from different sources do not. When you join,
+the club tells you its ref; if your library does not have it, you fetch
+it yourself from your own server. No book is ever transferred between
+members, which keeps this a tool that points at sources rather than one
+that redistributes them.
+
+```
+POST /club/clubs                 host credential  -> club + owner token
+POST /club/clubs/<id>/invites    owner            -> a one-time code
+POST /club/join    {code, displayName}            -> member token + ref
+GET  /club/me                    member
+GET  /club/clubs/<id>            member           -> roster
+```
+
+It runs as its own service. The shim spawns scrapers and writes
+`library.txt`, and the people connecting to a club are not the person
+who owns the box, so a mistake in club auth should not be able to reach
+that. Invite codes and member tokens are stored hashed; storage is one
+SQLite file, built into Node, no dependencies.
+
+**A profile is per club.** Someone who joins two clubs is two
+unconnected rows, and the name they chose here is all this server
+knows. That hides you from other members. It does not hide you from the
+host: you are connecting to their machine, so they can see your network
+address and, from the timing of requests, when you are reading. The app
+should say so plainly when you join, and a club you join from someone
+you do not know is a reasonable place to use a VPN.
+
 ## Authentication
 
 Basic auth, one set of credentials for the catalog, the admin panel and
