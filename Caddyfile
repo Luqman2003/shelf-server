@@ -24,13 +24,14 @@
 	# fetches books: a fetcher spawns scrapers and writes to the library,
 	# and a mistake in club auth should not be able to reach that.
 	#
-	# Deliberately not access-logged. Every request here is a member
-	# opening a chapter, and a timestamped line per request is a reading
-	# diary kept on someone else's machine.
+	# Deliberately not access-logged, which needs no directive: Caddy
+	# writes no access log unless one is configured, and none is,
+	# anywhere in this file. A `log` block here was worse than useless
+	# — inside `handle_path` it is not an ordered handler, and Caddy
+	# refuses the whole config rather than ignoring it. Every request
+	# here is a member opening a chapter, and a timestamped line per
+	# request is a reading diary kept on someone else's machine.
 	handle_path /club/* {
-		log {
-			output discard
-		}
 		reverse_proxy club:3002
 	}
 
