@@ -97,12 +97,17 @@ echo "==> followed $added new novel(s)"
 
 # Fetch new chapters for everything and rebuild the EPUBs.
 #
-# There used to be a `|| "${LNREADER[@]}" update --all` fallback here.
-# It was worse than useless: the same command that had just failed, run
-# again without `--out "$BOOKS_DIR"`, so a retry that did succeed wrote
-# the books somewhere else entirely and the catalog never saw them.
+# No `--out` and no `--split`: `update` accepts neither, and passing
+# either makes it exit immediately with "unknown option". Each novel's
+# output directory is chosen by `follow` and stored in the CLI's own
+# library, so update already writes to the right place.
+#
+# This line used to be `update --all --out "$BOOKS_DIR" || update --all`
+# and the first half never ran -- the fallback did every sync this
+# server has ever done. Removing it looked like deleting a pointless
+# retry and in fact deleted the only call that worked.
 echo "==> update --all"
-lnreader "update --all" "${LNREADER[@]}" update --all --out "$BOOKS_DIR" ${follow_args[@]+"${follow_args[@]}"}
+lnreader "update --all" "${LNREADER[@]}" update --all
 
 # Some sources publish a whole volume as one "chapter", which lands as a
 # single spine file holding twenty chapters and a table of contents with

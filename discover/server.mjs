@@ -362,7 +362,13 @@ async function runFollow(job, parsed) {
     note(job, `added to library.txt: ${parsed.ref}`);
   }
 
-  const args = ["follow", parsed.novel, "--out", BOOKS_DIR];
+  // Its own directory, named after the ref. Two sources carrying the
+  // same novel produce the same filename, and sharing a directory means
+  // they overwrite each other on every sync with no sign that anything
+  // happened — which is how this library ended up with one Classroom of
+  // the Elite file that two different sources both claimed.
+  const slug = parsed.ref.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const args = ["follow", parsed.novel, "--out", `${BOOKS_DIR}/${slug}`];
   if (parsed.plugin) args.push("-p", parsed.plugin);
   if (SPLIT) args.push("--split", SPLIT);
 

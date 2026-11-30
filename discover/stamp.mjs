@@ -144,18 +144,62 @@ export function readLibrary({ bin, env = process.env, timeoutMs = 60_000 } = {})
   });
 }
 
+/// Where a novel's EPUB actually is.
+///
+/// `outputs` records where the CLI last wrote a file, and `outDir`
+/// where it will write next. They disagree after a novel is re-pointed
+/// at a new directory, because that is only recorded when something
+/// rebuilds the book. When the file is sitting in `outDir`, that is the
+/// one this novel owns.
+async function resolveOutput(novel, file) {
+  const outDir = novel.options?.outDir;
+  if (!outDir || posixDirname(file) === outDir) return file;
+  const moved = `${outDir}/${file.split("/").pop()}`;
+  return (await stat(moved).catch(() => null)) ? moved : file;
+}
+
+const posixDirname = (p) => p.slice(0, p.lastIndexOf("/"));
+
 /// Stamps every book the CLI knows about.
+///
+/// A file two novels both claim is left alone. Two sources carrying the
+/// same title write the same filename and overwrite each other, so the
+/// file's contents are whichever source ran last — and writing either
+/// ref into it would assert something nothing here can check. An
+/// unlabelled book is recoverable; a confidently mislabelled one is the
+/// bug this whole mechanism exists to prevent.
 export async function stampAll(options = {}) {
   const library = options.library ?? (await readLibrary(options));
   const done = [];
+
+  const claims = new Map();
+  for (const novel of library) {
+    if (!novel?.pluginId || !novel?.path) continue;
+    const ref = `${novel.pluginId}:${novel.path}`;
+    for (const output of novel.outputs ?? []) {
+      if (!output?.file) continue;
+      const file = await resolveOutput(novel, output.file);
+      claims.set(file, (claims.get(file) ?? new Set()).add(ref));
+    }
+  }
+  const contested = new Set(
+    [...claims].filter(([, refs]) => refs.size > 1).map(([file]) => file)
+  );
+  for (const file of contested) {
+    console.error(
+      `stamp: ${basename(file)} is claimed by ${[...claims.get(file)].join(" and ")} — not stamped`
+    );
+  }
 
   for (const novel of library) {
     if (!novel?.pluginId || !novel?.path) continue;
     const ref = `${novel.pluginId}:${novel.path}`;
 
     for (const output of novel.outputs ?? []) {
-      const file = output?.file;
-      if (!file || !file.toLowerCase().endsWith(".epub")) continue;
+      if (!output?.file) continue;
+      const file = await resolveOutput(novel, output.file);
+      if (!file.toLowerCase().endsWith(".epub")) continue;
+      if (contested.has(file)) continue;
       if (!(await stat(file).catch(() => null))) continue;
       try {
         const result = await stampFile(file, ref);
