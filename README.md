@@ -37,6 +37,12 @@ that silently fail to load.
 Docker and Compose. That is the whole list — Node, the LNReader CLI and
 everything else live inside the images.
 
+On the same network as the server, a LAN address is enough. To read
+anywhere else you need a way in, and it has to be HTTPS: iOS refuses
+plain HTTP to anything that looks like a public hostname, which
+includes a MagicDNS name. [Remote access](#remote-access) covers the
+Tailscale setup this was built against.
+
 ## Configuration
 
 `install.sh` writes `.env` for you. The one value worth understanding:
