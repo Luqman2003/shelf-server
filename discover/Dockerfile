@@ -22,6 +22,7 @@ COPY server.mjs ./
 # is written inside the image.
 ENV DISCOVER_HOST=0.0.0.0 \
     DISCOVER_PORT=3001 \
+    DATA_DIR=/data \
     LIBRARY_FILE=/data/library.txt \
     SOURCES_FILE=/data/sources.txt \
     BOOKS_DIR=/data/books \

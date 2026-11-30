@@ -31,9 +31,15 @@ import QRCode from "qrcode";
 
 const PORT = Number(process.env.DISCOVER_PORT || 3001);
 const HOST = process.env.DISCOVER_HOST || "127.0.0.1";
-const LIBRARY_FILE = process.env.LIBRARY_FILE || "/data/shelf/library.txt";
-const SOURCES_FILE = process.env.SOURCES_FILE || "/data/shelf/sources.txt";
-const BOOKS_DIR = process.env.BOOKS_DIR || "/data/shelf/books";
+
+// Everything the shim owns hangs off one root, and every path below is
+// derived from it. These used to be three independent literals pointing
+// at an older layout; the image moved to /data and they did not, which
+// is survivable for a path you read and fatal for one you spawn in.
+const DATA_DIR = process.env.DATA_DIR || "/data";
+const LIBRARY_FILE = process.env.LIBRARY_FILE || `${DATA_DIR}/library.txt`;
+const SOURCES_FILE = process.env.SOURCES_FILE || `${DATA_DIR}/sources.txt`;
+const BOOKS_DIR = process.env.BOOKS_DIR || `${DATA_DIR}/books`;
 const SPLIT = process.env.SPLIT || "";
 const USERNAME = process.env.ADMIN_USERNAME || "";
 const PASSWORD = process.env.ADMIN_PASSWORD || "";
@@ -101,7 +107,7 @@ function run(args, { timeoutMs = 120_000 } = {}) {
   return new Promise((resolve) => {
     const [cmd, ...rest] = [...CLI, ...args];
     const child = spawn(cmd, rest, {
-      cwd: "/data/shelf",
+      cwd: DATA_DIR,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -219,7 +225,10 @@ async function listPlugins(lang) {
 
   const args = ["plugins", "list", "--json"];
   if (lang) args.push("--lang", lang);
-  const { out } = await run(args, { timeoutMs: 120_000 });
+  const { code, out, err } = await run(args, { timeoutMs: 120_000 });
+  if (code !== 0) {
+    console.error(`plugins list failed (exit ${code}): ${err.trim().slice(0, 300)}`);
+  }
   let list = [];
   try {
     const parsed = JSON.parse(out);
@@ -240,6 +249,12 @@ async function listPlugins(lang) {
   } catch {
     list = [];
   }
+  // Only a real answer is worth keeping. An empty list is never a
+  // legitimate steady state — there are hundreds of plugins — so it
+  // means the CLI failed, and caching that turned one bad call into an
+  // hour of a Discover tab that looked like it had no sources at all.
+  if (list.length === 0) return list;
+
   if (!fresh) pluginCache = { at: Date.now(), byLang: new Map() };
   pluginCache.byLang.set(key, list);
   return list;
@@ -693,6 +708,7 @@ const server = createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`discover shim on http://${HOST}:${PORT}`);
+  console.log(`  data:    ${DATA_DIR}`);
   console.log(`  library: ${LIBRARY_FILE}`);
   console.log(`  books:   ${BOOKS_DIR}`);
   console.log(`  sources: ${SOURCES_FILE}`);
