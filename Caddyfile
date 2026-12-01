@@ -4,8 +4,8 @@
 # serves its routes at /search, /follow and so on. It also tolerates the
 # prefix being left on, which keeps it testable directly.
 #
-# /discover belongs to shelf-novels, which is an add-on and may not be
-# installed. With nothing at the upstream this route answers 502, and
+# /discover belongs to shelf-novels and /manga to shelf-manga, which
+# are add-ons and may not be installed. With nothing at the upstream this route answers 502, and
 # the app treats anything but 200 on /discover/healthz as "this catalog
 # serves books but cannot go and find new ones" — a state it has a
 # screen for. So the route stays here whether or not the add-on does.
@@ -17,6 +17,17 @@
 :80 {
 	handle_path /discover/* {
 		reverse_proxy {$DISCOVER_UPSTREAM:discover:3001}
+	}
+
+	# /manga belongs to shelf-manga, the same kind of add-on with the
+	# same deal: absent, it answers 502 and the app shows a catalog
+	# that serves books but cannot go and find new ones.
+	#
+	# It speaks the same routes as /discover on purpose — /search,
+	# /follow, /jobs — so one client in the app drives both and manga
+	# arrives on the shelf as ordinary catalog entries.
+	handle_path /manga/* {
+		reverse_proxy {$MANGA_UPSTREAM:manga:3002}
 	}
 
 	# Book clubs. The only route other people connect to, which is why

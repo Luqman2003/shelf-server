@@ -9,7 +9,8 @@
 # ./data/books yourself, or you install a fetcher beside this:
 #
 #   shelf-novels   light novels, via the LNReader sources
-#   Suwayomi       manga, via the Tachiyomi extensions
+#   shelf-manga    manga, via the Tachiyomi extensions (it drives a
+#                  Suwayomi, which you install beside it)
 #
 # Caddy is here so the app sees ONE origin — `/` is the catalog,
 # `/club` is the group service, and `/discover` is routed to
@@ -38,6 +39,9 @@ services:
       # answers 502 and the app shows "no discover service", which is a
       # state it is built for.
       DISCOVER_UPSTREAM: "${DISCOVER_UPSTREAM:-discover:3001}"
+      # Same deal for the manga add-on. 502 when it is not installed,
+      # which is a state the app is built for.
+      MANGA_UPSTREAM: "${MANGA_UPSTREAM:-manga:3002}"
     depends_on:
       - opdshelf
       - club
