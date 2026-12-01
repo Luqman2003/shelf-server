@@ -41,6 +41,7 @@ services:
     depends_on:
       - opdshelf
       - club
+      - drivers
     networks:
       - shelf
     restart: unless-stopped
@@ -98,6 +99,31 @@ services:
       BACKUP_INTERVAL_HOURS: "${BACKUP_INTERVAL_HOURS:-24}"
       # What the pairing page tells the phone to connect to.
       BASE_URL: "${BASE_URL:-}"
+      TZ: "${TZ:-UTC}"
+    networks:
+      - shelf
+    restart: unless-stopped
+
+  # Teaches this server to talk properly to other servers — Suwayomi,
+  # Komga — over their own APIs, because OPDS has no words for
+  # searching a source's extensions, following a series, or
+  # remembering the page you reached.
+  #
+  # Here rather than in the app so a driver can be fixed the same
+  # afternoon an upstream changes, and so a second client would not
+  # have to reimplement any of it.
+  drivers:
+    build: ./drivers
+    image: shelf-drivers:latest
+    expose:
+      - "3003"
+    volumes:
+      # drivers.json lives here, holding credentials for the servers
+      # it drives. Written 0600.
+      - ./data:/data
+    environment:
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-shelf}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}"
       TZ: "${TZ:-UTC}"
     networks:
       - shelf

@@ -15,8 +15,13 @@ for installing it.
 | `club/backup.mjs` | ~150 | snapshots of `club.db`, and the retention that keeps them from eating the disk |
 | `club/test.mjs` | ~400 | 60 end-to-end checks against a real server on a throwaway database |
 | `club/Dockerfile` | 24 | `node:22-alpine`, two files, no dependencies |
-| `Caddyfile` | ~50 | one origin, four routes |
-| `docker-compose.yml` | ~105 | caddy + opdshelf + club |
+| `drivers/contract.mjs` | ~155 | what a driver is, the shared fetch, and why drivers live here |
+| `drivers/suwayomi.mjs` | ~300 | Suwayomi, over GraphQL: search, follow, download, extensions |
+| `drivers/komga.mjs` | ~150 | Komga, over REST: a library server, so fewer capabilities |
+| `drivers/server.mjs` | ~340 | the HTTP contract the app speaks, and the source list |
+| `drivers/test.mjs` | ~400 | 32 checks against fake upstreams, plus 3 against a real server |
+| `Caddyfile` | ~55 | one origin, five routes |
+| `docker-compose.yml` | ~120 | caddy + opdshelf + club + drivers |
 | `web/setup.html` | ~150 | the QR pairing page, filled in at request time |
 | `install.sh` | ~145 | writes `.env`, starts the stack, prints the credentials once |
 
@@ -29,11 +34,21 @@ somebody's house.
 
 ```bash
 node club/test.mjs
+node drivers/test.mjs
 ```
 
 It spawns the real server against a temporary database and drives it
 over HTTP, so what is tested is what a phone would get: status codes,
 tokens, and the refusals. No mocks. Sixty checks, about four seconds.
+
+`drivers/test.mjs` runs the real service against a **fake Suwayomi**
+and a **fake Komga**, which is what makes it runnable with no manga
+server and no network. Give it a real one and it also checks the
+things a fake cannot prove:
+
+```bash
+SUWAYOMI_URL=http://127.0.0.1:4567 node drivers/test.mjs
+```
 
 **If you change a route, add a check.** The suite is the only reason
 anyone can touch this file confidently, and it is cheap to extend —
@@ -154,6 +169,39 @@ Without that check a restarting container writes a backup per boot and
 
 Restoring is in the README. The step people skip is removing the stale
 `-wal` and `-shm`, which is how a restore becomes a corruption.
+
+## The drivers: one contract, however many servers
+
+OPDS says what a server *has*. It has no words for searching inside a
+source's own extensions, following a series, remembering the page you
+reached, or installing an extension — those are verbs, and OPDS
+describes nouns. So those live here, behind one HTTP contract, and the
+app speaks only that.
+
+This is the shape Jellyfin uses: the providers live in the server and
+the clients stay thin. Tachiyomi puts extensions in the app only
+because it has no server to put them in, and Suwayomi exists precisely
+because somebody moved them onto one.
+
+**A driver is one file and one line.** `drivers/<name>.mjs` exporting
+the object `contract.mjs` describes, and its name in the `DRIVERS`
+array at the top of `server.mjs`. Nothing else changes — not the
+contract, not the app, not the catalog.
+
+**What a driver omits is not offered.** `capabilities()` is the whole
+mechanism: Komga has no extensions and nothing to follow, so it claims
+neither, the HTTP layer answers 501 for those routes, and the app
+draws neither button. Capabilities are discovered, never assumed —
+which is why adding Komga needed no app change at all.
+
+**Credentials for the driven servers live in `data/drivers.json`**,
+written `0600`. That is a real downgrade from the phone's keychain and
+the honest cost of this design; the app asks before handing a source
+over, and that file is never logged and never returned by any route.
+
+**This server has to be able to reach the servers it drives.** A
+catalog on somebody else's network stays on the app's generic OPDS
+path, which is untouched and still works.
 
 ## Things that will bite
 

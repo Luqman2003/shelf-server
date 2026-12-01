@@ -1,0 +1,155 @@
+// What a driver is, and what every one of them has to answer.
+//
+// A driver teaches this server to talk properly to *another* server —
+// one the user already runs, like Suwayomi or Komga. It exists because
+// OPDS, which every catalog speaks, has no words for the things people
+// actually want: searching inside a source's own extensions, following
+// a series for updates, remembering the page you reached, installing
+// an extension. Those are verbs, and OPDS describes nouns.
+//
+// This file is the whole interface. Everything else in `drivers/` is
+// either one implementation of it, or the HTTP skin over the top.
+//
+// ## Why here rather than in the app
+//
+// Three reasons, in the order they matter:
+//
+//   1. A driver on this server can be fixed the same afternoon the
+//      upstream changes its schema. A driver inside the iPhone app
+//      needs a build, a release, and everyone to update.
+//   2. One implementation serves every client. The moment there is a
+//      second one — Android, a web reader — the app-side version would
+//      have to be written again in another language.
+//   3. The app stays a reader. It knows OPDS and it knows this
+//      contract, and nothing about anybody's GraphQL.
+//
+// This is the shape Jellyfin uses: providers live in the server and
+// its clients are thin. Tachiyomi puts extensions in the app only
+// because it has no server to put them in — and Suwayomi exists
+// precisely because somebody moved them onto one.
+//
+// ## What it costs, said plainly
+//
+// Credentials for the driven servers live here now, not in the
+// phone's Keychain. That is a real downgrade and the reason
+// `drivers.json` is written 0600 and never logged. And this server
+// has to be able to *reach* the servers it drives — so a catalog on
+// somebody else's network stays with the app's generic OPDS path,
+// which is unchanged and still works.
+//
+// ## The contract
+//
+// A driver is a plain object. `probe` decides whether it recognises a
+// server at all; everything else is optional, and what a driver omits
+// simply is not offered. Komga has no extensions and no concept of
+// following, so it implements neither, and the app shows neither —
+// capabilities are discovered, not assumed.
+//
+//   kind               string, e.g. "suwayomi"
+//   probe(source)      -> bool    does this driver recognise it?
+//   capabilities()     -> string[]  any of: search, series, chapters,
+//                                   pages, progress, follow, download,
+//                                   extensions
+//
+//   search(source, q)                  -> [SeriesSummary]
+//   series(source, id)                 -> Series
+//   chapters(source, id)               -> [Chapter]
+//   pages(source, chapterId)           -> [string]   absolute page URLs
+//   setProgress(source, chapterId, {page, read})
+//   setFollowed(source, id, followed)
+//   download(source, chapterIds[])
+//   extensions(source)                 -> [Extension]
+//   setExtension(source, pkgName, action)
+//
+// ## The shapes crossing the wire
+//
+// Deliberately flat and server-agnostic. A Komga "book" and a Suwayomi
+// "chapter" are the same thing to a reader, so they are the same thing
+// here, and the driver does the translating rather than the app.
+//
+//   SeriesSummary { id, title, cover, sourceName, sourceLanguage,
+//                   inLibrary }
+//   Series        { id, title, author, status, summary, genres, cover,
+//                   sourceName, unread, lastChapterRead }
+//   Chapter       { id, position, name, number, scanlator, uploadedAt,
+//                   pageCount, isRead, isDownloaded, lastPageRead }
+//   Extension     { pkgName, name, language, version, isInstalled,
+//                   hasUpdate, isObsolete, icon }
+
+/// Every capability a driver may claim. The HTTP layer refuses a route
+/// whose capability the driver did not claim, so a missing method can
+/// never become a 500.
+export const CAPABILITIES = [
+  "search",
+  "series",
+  "chapters",
+  "pages",
+  "progress",
+  "follow",
+  "download",
+  "extensions",
+];
+
+/// A driver's own fetch, with the source's credentials attached.
+///
+/// Shared so that no driver has to remember the Basic-auth dance, and
+/// so there is exactly one place that knows a password is being sent.
+export async function call(source, path, { method = "GET", body, headers = {}, timeout = 60_000 } = {}) {
+  const url = new URL(path, source.baseUrl).toString();
+
+  const sent = { accept: "application/json", ...headers };
+  if (source.username) {
+    const raw = `${source.username}:${source.password ?? ""}`;
+    sent.authorization = `Basic ${Buffer.from(raw).toString("base64")}`;
+  }
+  if (body !== undefined && !sent["content-type"]) {
+    sent["content-type"] = "application/json";
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch(url, {
+      method,
+      headers: sent,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      // The upstream's own message is usually the useful one, but it
+      // can be an HTML error page, so it is truncated rather than
+      // forwarded whole.
+      const text = (await response.text().catch(() => "")).slice(0, 200);
+      throw new DriverError(
+        `${source.kind ?? "source"} answered ${response.status}${text ? `: ${text}` : ""}`,
+        response.status
+      );
+    }
+
+    if (response.status === 204) return null;
+    const type = response.headers.get("content-type") ?? "";
+    return type.includes("json") ? await response.json() : await response.text();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/// An absolute URL on the driven server, for things the phone fetches
+/// itself — page images, covers.
+///
+/// The phone has to be able to reach these, which is why they are
+/// absolute and why this server never proxies the bytes: a chapter is
+/// tens of megabytes and putting it through here twice would be a
+/// waste of somebody's upstream.
+export function absolute(source, path) {
+  return new URL(path, source.baseUrl).toString();
+}
+
+export class DriverError extends Error {
+  constructor(message, status = 502) {
+    super(message);
+    this.name = "DriverError";
+    this.status = status;
+  }
+}
