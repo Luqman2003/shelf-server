@@ -23,6 +23,9 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
+import { dirname } from "node:path";
+
+import { startBackups } from "./backup.mjs";
 
 const PORT = Number(process.env.CLUB_PORT || 3002);
 const HOST = process.env.CLUB_HOST || "127.0.0.1";
@@ -35,6 +38,13 @@ const BASE_URL = (process.env.BASE_URL || "").replace(/\/+$/, "");
 // authorises creating a club and nothing else; members never see it.
 const ADMIN_USER = process.env.ADMIN_USERNAME || "shelf";
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
+
+// Backups. Beside the database by default, because a backup nobody
+// configured should still exist; a second disk is better, and is what
+// BACKUP_DIR is for.
+const BACKUP_DIR = process.env.BACKUP_DIR || `${dirname(DB_PATH)}/backups`;
+const BACKUP_KEEP = Number(process.env.BACKUP_KEEP ?? 14);
+const BACKUP_INTERVAL_HOURS = Number(process.env.BACKUP_INTERVAL_HOURS ?? 24);
 
 // ------------------------------------------------------------- store
 
@@ -105,6 +115,14 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS member_by_club ON member(club_id);
   CREATE INDEX IF NOT EXISTS invite_by_club ON invite(club_id);
 `);
+
+// Added after the first databases were already in use, so it is a
+// migration rather than part of the schema above. Nullable on purpose:
+// null means never edited, which is a different thing from edited at
+// the moment it was written.
+if (!db.prepare("PRAGMA table_info(comment)").all().some((c) => c.name === "edited_at")) {
+  db.exec("ALTER TABLE comment ADD COLUMN edited_at INTEGER");
+}
 
 // -------------------------------------------------------------- bits
 
@@ -384,6 +402,41 @@ async function route(req, res, url) {
     return send(res, 200, { left: true, clubDeleted: left === 0 });
   }
 
+  // --- the owner removes somebody ----------------------------------
+  //
+  // Separate from leaving, and deliberately not the same thing with a
+  // different id: leaving is a member acting on themselves, and this is
+  // the owner acting on someone else. The owner is the person whose
+  // machine this is, so they are the only one who can.
+  const removeMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/members\/([A-Za-z0-9_-]+)$/);
+  if (req.method === "DELETE" && removeMatch) {
+    const me = member(req);
+    if (!me || me.club_id !== removeMatch[1]) return fail(res, 401, "member token required");
+    if (me.role !== "owner") return fail(res, 403, "only the owner can remove members");
+
+    // Removing yourself through this route would let an owner empty the
+    // club from the roster screen and skip every check leaving makes.
+    if (removeMatch[2] === me.id) {
+      return fail(res, 409, "use leave to remove yourself");
+    }
+
+    const them = db
+      .prepare("SELECT id, display_name FROM member WHERE id = ? AND club_id = ?")
+      .get(removeMatch[2], me.club_id);
+    if (!them) return fail(res, 404, "no such member");
+
+    // Their words stay. The thread is the club's, and deleting a
+    // member's side of a conversation would leave the other half
+    // answering nobody — `threadFor` already renders an author with no
+    // member row as "Someone who left", which is now also true.
+    //
+    // Their token stops working the moment this row is gone, because
+    // every authenticated route looks the member up by it.
+    db.prepare("DELETE FROM member WHERE id = ?").run(them.id);
+
+    return send(res, 200, { removed: true, displayName: them.display_name });
+  }
+
   // --- threads on passages -----------------------------------------
   const threadsMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/threads$/);
 
@@ -414,7 +467,7 @@ async function route(req, res, url) {
       "INSERT INTO comment (id, thread_id, member_id, body, created_at) VALUES (?, ?, ?, ?, ?)"
     ).run(id(), threadID, me.id, text, now_);
 
-    return send(res, 201, { thread: threadFor(threadID) });
+    return send(res, 201, { thread: threadFor(threadID, me) });
   }
 
   if (req.method === "GET" && threadsMatch) {
@@ -429,7 +482,7 @@ async function route(req, res, url) {
     const rows = db
       .prepare("SELECT id FROM thread WHERE club_id = ? ORDER BY created_at")
       .all(me.club_id);
-    return send(res, 200, { threads: rows.map((r) => threadFor(r.id)) });
+    return send(res, 200, { threads: rows.map((r) => threadFor(r.id, me)) });
   }
 
   const commentMatch = path.match(/^\/threads\/([A-Za-z0-9_-]+)\/comments$/);
@@ -451,7 +504,32 @@ async function route(req, res, url) {
       "INSERT INTO comment (id, thread_id, member_id, body, created_at) VALUES (?, ?, ?, ?, ?)"
     ).run(id(), thread.id, me.id, text, now());
 
-    return send(res, 201, { thread: threadFor(thread.id) });
+    return send(res, 201, { thread: threadFor(thread.id, me) });
+  }
+
+  const editMatch = path.match(/^\/comments\/([A-Za-z0-9_-]+)$/);
+  if (req.method === "PATCH" && editMatch) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+
+    const row = db
+      .prepare("SELECT id, thread_id, member_id FROM comment WHERE id = ?")
+      .get(editMatch[1]);
+    if (!row) return fail(res, 404, "no such comment");
+    if (row.member_id !== me.id) return fail(res, 403, "that is not yours to edit");
+
+    const body = await readJSON(req);
+    const text = String(body.body ?? "").trim();
+    if (!text) return fail(res, 400, "a comment needs something in it");
+    if (text.length > 4000) return fail(res, 400, "that comment is too long");
+
+    // `edited_at` is kept and handed back, so the app can say a comment
+    // was changed. A conversation where someone's words can quietly
+    // become different words is a worse thing than an ugly label.
+    db.prepare("UPDATE comment SET body = ?, edited_at = ? WHERE id = ?")
+      .run(text, now(), row.id);
+
+    return send(res, 200, { thread: threadFor(row.thread_id, me) });
   }
 
   const deleteMatch = path.match(/^\/comments\/([A-Za-z0-9_-]+)$/);
@@ -499,14 +577,21 @@ async function route(req, res, url) {
       .prepare("SELECT id, name, source_ref FROM club WHERE id = ?")
       .get(me.club_id);
     const members = db
-      .prepare("SELECT display_name, role, joined_at FROM member WHERE club_id = ? ORDER BY joined_at")
+      .prepare("SELECT id, display_name, role, joined_at FROM member WHERE club_id = ? ORDER BY joined_at")
       .all(me.club_id);
     return send(res, 200, {
       club: { id: club.id, name: club.name, sourceRef: club.source_ref },
+      // The id is in here so the owner has something to remove a member
+      // *by*. It is scoped to this club and means nothing outside it:
+      // somebody in two clubs is two rows with two ids and nothing
+      // joining them, which is the whole privacy model and is why there
+      // is still no account table above this.
       members: members.map((m) => ({
+        id: m.id,
         displayName: m.display_name,
         role: m.role,
         joinedAt: m.joined_at,
+        isYou: m.id === me.id,
       })),
     });
   }
@@ -519,7 +604,12 @@ async function route(req, res, url) {
 /// Display names are resolved here rather than shipped as member ids:
 /// the app should never need a second request to know who said
 /// something, and a member id is of no use to it otherwise.
-function threadFor(threadID) {
+///
+/// `me` is the member asking. It is only used to mark their own
+/// comments, so the app knows which ones to offer an edit on without
+/// comparing display names — two members are perfectly free to pick the
+/// same one.
+function threadFor(threadID, me) {
   const t = db
     .prepare("SELECT id, anchor, created_at FROM thread WHERE id = ?")
     .get(threadID);
@@ -527,7 +617,7 @@ function threadFor(threadID) {
 
   const comments = db
     .prepare(
-      `SELECT c.id, c.body, c.created_at, m.display_name
+      `SELECT c.id, c.body, c.created_at, c.edited_at, c.member_id, m.display_name
        FROM comment c LEFT JOIN member m ON m.id = c.member_id
        WHERE c.thread_id = ? ORDER BY c.created_at`
     )
@@ -549,6 +639,8 @@ function threadFor(threadID) {
       id: c.id,
       body: c.body,
       createdAt: c.created_at,
+      editedAt: c.edited_at ?? null,
+      mine: Boolean(me) && c.member_id === me.id,
       // A member who has left keeps their words and loses their name.
       author: c.display_name ?? "Someone who left",
     })),
@@ -577,4 +669,12 @@ server.listen(PORT, HOST, () => {
   console.log(`club service on http://${HOST}:${PORT}`);
   console.log(`  db: ${DB_PATH}`);
   console.log(`  host credential: ${ADMIN_PASSWORD ? "set" : "MISSING — club creation disabled"}`);
+
+  // After the listen, so a slow first snapshot cannot delay the port
+  // coming up and fail the health check.
+  startBackups(db, {
+    dir: BACKUP_DIR,
+    keep: BACKUP_KEEP,
+    intervalHours: BACKUP_INTERVAL_HOURS,
+  });
 });

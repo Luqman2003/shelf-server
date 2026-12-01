@@ -85,6 +85,17 @@ services:
       ADMIN_USERNAME: "${ADMIN_USERNAME:-shelf}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}"
       CLUB_DB: "/data/club.db"
+      # Snapshots of that database, taken through SQLite rather than by
+      # copying the file: in WAL mode the recent commits live in
+      # club.db-wal, so a plain copy can be missing everything that has
+      # happened since the last checkpoint.
+      #
+      # Inside ./data by default, which is already a volume, so they
+      # survive a rebuild. They do not survive the disk, so BACKUP_DIR
+      # is worth pointing somewhere else if you have somewhere else.
+      BACKUP_DIR: "${BACKUP_DIR:-/data/backups}"
+      BACKUP_KEEP: "${BACKUP_KEEP:-14}"
+      BACKUP_INTERVAL_HOURS: "${BACKUP_INTERVAL_HOURS:-24}"
       # What the pairing page tells the phone to connect to.
       BASE_URL: "${BASE_URL:-}"
       TZ: "${TZ:-UTC}"

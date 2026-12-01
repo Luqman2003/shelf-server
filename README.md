@@ -97,12 +97,27 @@ members, which keeps this a tool that points at sources rather than one
 that redistributes them.
 
 ```
-POST /club/clubs                 host credential  -> club + owner token
-POST /club/clubs/<id>/invites    owner            -> a one-time code
-POST /club/join    {code, displayName}            -> member token + ref
-GET  /club/me                    member
-GET  /club/clubs/<id>            member           -> roster
+POST   /club/clubs                       host credential  -> club + owner token
+POST   /club/clubs/<id>/invites          owner            -> a one-time code
+POST   /club/join    {code, displayName}                  -> member token + ref
+GET    /club/me                          member
+GET    /club/clubs/<id>                  member           -> roster
+DELETE /club/clubs/<id>/membership       member           -> leaves
+DELETE /club/clubs/<id>/members/<mid>    owner            -> removes somebody
+GET    /club/clubs/<id>/threads          member           -> every passage
+POST   /club/clubs/<id>/threads          member           -> starts one
+POST   /club/threads/<tid>/comments      member           -> replies
+PATCH  /club/comments/<cid>              its author       -> edits it
+DELETE /club/comments/<cid>              its author       -> deletes it
 ```
+
+You can edit and delete your own words and nobody else's — an owner
+who could rewrite anyone's comment would be a moderator, which is a
+different thing from whoever happens to run the server. An edit is
+recorded as one, so a comment cannot quietly become different words.
+The owner can remove a member; their comments stay in the thread and
+their name does not, because deleting half a conversation would leave
+the other half answering nobody.
 
 It runs as its own service. The shim spawns scrapers and writes
 `library.txt`, and the people connecting to a club are not the person
@@ -117,6 +132,41 @@ host: you are connecting to their machine, so they can see your network
 address and, from the timing of requests, when you are reading. The app
 should say so plainly when you join, and a club you join from someone
 you do not know is a reasonable place to use a VPN.
+
+## Backups
+
+The club database is the one thing on this server that cannot be
+fetched again. A book can be re-downloaded from its source; a
+conversation about chapter forty cannot.
+
+So the club service backs itself up: every `BACKUP_INTERVAL_HOURS`
+(24 by default) it writes a snapshot into `BACKUP_DIR`
+(`data/backups`) and keeps the newest `BACKUP_KEEP` of them. One is
+taken at startup too, unless there is already a recent one — which
+keeps a restarting container from rotating out every real backup.
+
+It uses SQLite's `VACUUM INTO` rather than copying the file. **That
+distinction matters.** In WAL mode recent commits live in
+`club.db-wal`, not in `club.db`, so copying the one file gives you a
+database missing everything since the last checkpoint — which on a
+quiet server can be all of it. Every snapshot is opened and
+integrity-checked after it is written, and deleted if it does not
+come back as a database, because a backup nobody has ever read is a
+guess.
+
+To restore, stop the service first, or SQLite will be writing
+underneath you:
+
+```bash
+docker compose stop club
+cp data/backups/club-20261130-031500.db data/club.db
+rm -f data/club.db-wal data/club.db-shm
+docker compose start club
+```
+
+Removing the `-wal` and `-shm` files is part of it, not tidying up: a
+stale write-ahead log beside a restored database is how a restore
+turns into a corruption.
 
 ## Authentication
 

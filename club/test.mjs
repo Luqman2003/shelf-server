@@ -8,7 +8,7 @@
 //   node club/test.mjs
 
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +61,8 @@ const main = async () => {
       CLUB_DB: join(dir, "club.db"),
       ADMIN_USERNAME: ADMIN.user,
       ADMIN_PASSWORD: ADMIN.pass,
+      BACKUP_DIR: join(dir, "backups"),
+      BACKUP_KEEP: "3",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -263,6 +265,132 @@ const main = async () => {
     const empty = await call(base, "GET", `/clubs/${clubId}/threads`, { token: ownerToken });
     check("an empty thread goes with its last comment", empty.body.threads?.length === 0,
       JSON.stringify(empty.body.threads));
+
+
+    // --- editing your own words ------------------------------------
+    const forEditing = await call(base, "POST", `/clubs/${clubId}/threads`, {
+      token: ownerToken,
+      body: { anchor, body: "First thoughts, badly put." },
+    });
+    const editThread = forEditing.body.thread.id;
+    const ownComment = forEditing.body.thread.comments[0];
+
+    check("a new comment is not marked as edited", ownComment.editedAt === null,
+      JSON.stringify(ownComment));
+    check("your own comment is marked yours", ownComment.mine === true,
+      JSON.stringify(ownComment));
+
+    const secondReply = await call(base, "POST", `/threads/${editThread}/comments`, {
+      token: second.body.token,
+      body: { body: "I read it the other way round." },
+    });
+    check("a third member can reply", secondReply.status === 201, `got ${secondReply.status}`);
+    const secondComment = secondReply.body.thread.comments.find((c) => c.author === "Second");
+
+    const asSeen = await call(base, "GET", `/clubs/${clubId}/threads`, { token: second.body.token });
+    const seenThread = asSeen.body.threads.find((t) => t.id === editThread);
+    check(
+      "mine is per-reader, not per-name",
+      seenThread.comments.find((c) => c.author === "Second").mine === true
+        && seenThread.comments.find((c) => c.author === "Luqman").mine === false,
+      JSON.stringify(seenThread.comments.map((c) => [c.author, c.mine]))
+    );
+
+    const strangerEdit = await call(base, "PATCH", `/comments/${secondComment.id}`, {
+      token: ownerToken,
+      body: { body: "something they did not say" },
+    });
+    check("the owner cannot edit someone else's words", strangerEdit.status === 403,
+      `got ${strangerEdit.status}`);
+
+    const blankEdit = await call(base, "PATCH", `/comments/${ownComment.id}`, {
+      token: ownerToken,
+      body: { body: "   " },
+    });
+    check("an edit cannot empty a comment", blankEdit.status === 400, `got ${blankEdit.status}`);
+
+    const edited = await call(base, "PATCH", `/comments/${ownComment.id}`, {
+      token: ownerToken,
+      body: { body: "Second thoughts, better put." },
+    });
+    check("you can edit your own", edited.status === 200, `got ${edited.status}`);
+    const editedComment = edited.body.thread.comments.find((c) => c.id === ownComment.id);
+    check("the new words come back", editedComment.body === "Second thoughts, better put.",
+      editedComment.body);
+    check("an edit is recorded as one", typeof editedComment.editedAt === "number",
+      JSON.stringify(editedComment.editedAt));
+
+    const goneEdit = await call(base, "PATCH", "/comments/doesnotexist", {
+      token: ownerToken,
+      body: { body: "hello" },
+    });
+    check("editing a comment that is not there is a 404", goneEdit.status === 404,
+      `got ${goneEdit.status}`);
+
+    // --- the owner removes somebody --------------------------------
+    const rosterNow = await call(base, "GET", `/clubs/${clubId}`, { token: readerToken });
+    check(
+      "the roster carries an id for every member",
+      rosterNow.body.members.every((m) => typeof m.id === "string" && m.id.length > 0),
+      JSON.stringify(rosterNow.body.members)
+    );
+    check(
+      "the roster says which one is you",
+      rosterNow.body.members.filter((m) => m.isYou).length === 1
+        && rosterNow.body.members.find((m) => m.isYou).displayName === "Reader",
+      JSON.stringify(rosterNow.body.members)
+    );
+    const secondRow = rosterNow.body.members.find((m) => m.displayName === "Second");
+    const ownerRow = rosterNow.body.members.find((m) => m.role === "owner");
+
+    const memberRemoves = await call(base, "DELETE", `/clubs/${clubId}/members/${secondRow.id}`, {
+      token: readerToken,
+    });
+    check("a plain member cannot remove anyone", memberRemoves.status === 403,
+      `got ${memberRemoves.status}`);
+
+    const selfRemove = await call(base, "DELETE", `/clubs/${clubId}/members/${ownerRow.id}`, {
+      token: ownerToken,
+    });
+    check("the owner cannot remove themselves this way", selfRemove.status === 409,
+      `got ${selfRemove.status}`);
+
+    const ghostRemove = await call(base, "DELETE", `/clubs/${clubId}/members/doesnotexist`, {
+      token: ownerToken,
+    });
+    check("removing somebody who is not there is a 404", ghostRemove.status === 404,
+      `got ${ghostRemove.status}`);
+
+    const removed = await call(base, "DELETE", `/clubs/${clubId}/members/${secondRow.id}`, {
+      token: ownerToken,
+    });
+    check("the owner removes a member", removed.status === 200, `got ${removed.status}`);
+    check("and is told who", removed.body.displayName === "Second", JSON.stringify(removed.body));
+
+    const theirToken = await call(base, "GET", "/me", { token: second.body.token });
+    check("a removed member's token stops working", theirToken.status === 401,
+      `got ${theirToken.status}`);
+
+    const afterRemoval = await call(base, "GET", `/clubs/${clubId}/threads`, { token: ownerToken });
+    const survived = afterRemoval.body.threads.find((t) => t.id === editThread);
+    check(
+      "their words stay in the thread",
+      survived.comments.length === 2,
+      JSON.stringify(survived.comments.map((c) => c.author))
+    );
+    check(
+      "but their name goes with them",
+      survived.comments.some((c) => c.author === "Someone who left"),
+      JSON.stringify(survived.comments.map((c) => c.author))
+    );
+
+    // --- backups ---------------------------------------------------
+    //
+    // The service takes one at startup when there is no recent one, so
+    // by now there should be exactly one sitting in the directory.
+    const backups = (await readdir(join(dir, "backups")).catch(() => []))
+      .filter((n) => /^club-\d{8}-\d{6}\.db$/.test(n));
+    check("a backup is taken at startup", backups.length === 1, JSON.stringify(backups));
 
     // --- rate limiting ---------------------------------------------
     let limited = false;
