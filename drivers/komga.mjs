@@ -58,6 +58,49 @@ export const komga = {
   // nothing to follow: the files are already there.
   capabilities: () => ["search", "series", "chapters", "pages", "progress"],
 
+  // Komga would rather be given a key than a password, and will make
+  // one if you hand it a password once. So we spend the password and
+  // keep the key. See `mintKey` below.
+  auth: "apikey",
+
+  /// Trade a password for a named, revocable key.
+  ///
+  /// The password is used for exactly one request and is never written
+  /// anywhere: the caller in `server.mjs` drops it on the floor as soon
+  /// as this returns. What gets stored is the key, which the person can
+  /// see and delete in Komga under their own account without touching
+  /// the password they use on their other devices.
+  ///
+  /// Verified against a live Komga 1.30.2: the request body is
+  /// `{comment}` and nothing else, so the key is named but not scoped.
+  async mintKey(source, { username, password }) {
+    // A throwaway source carrying the password, so the stored one
+    // never has to hold it even for the length of this call.
+    const withPassword = { ...source, apiKey: undefined, username, password };
+    const made = await call(withPassword, "/api/v2/users/me/api-keys", {
+      method: "POST",
+      body: { comment: "Shelf server" },
+      timeout: 20_000,
+    });
+    if (!made?.key) throw new DriverError("komga did not return a key", 502);
+    return { key: made.key, id: made.id ?? null };
+  },
+
+  /// Give the key back when the source is removed.
+  ///
+  /// The point of a key is that it can be taken away; leaving a live
+  /// one behind on every removal would make the whole exchange a worse
+  /// deal than the password it replaced. Best effort — a server that
+  /// is down at the moment of removal must not block the removal — and
+  /// the key remains visible in Komga for the person to delete by hand.
+  async revokeKey(source) {
+    if (!source.apiKey || !source.apiKeyId) return;
+    await call(source, `/api/v2/users/me/api-keys/${encodeURIComponent(source.apiKeyId)}`, {
+      method: "DELETE",
+      timeout: 15_000,
+    });
+  },
+
   /// Komga signs its responses with a header on every request, which
   /// is a cheaper and more honest probe than guessing at a path.
   async probe(source) {

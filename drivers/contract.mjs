@@ -30,17 +30,20 @@
 //
 // ## What it costs, said plainly
 //
-// A source is `{ baseUrl, publicUrl?, username?, password? }`:
+// A source is `{ baseUrl, publicUrl?, username?, password?, apiKey? }`:
 // `baseUrl` is how THIS service reaches the server and `publicUrl` is
 // how the PHONE does, defaulting to the same. See `absolute` below for
 // why that distinction is not optional.
 //
-// Credentials for the driven servers live here now, not in the
-// phone's Keychain. That is a real downgrade and the reason
-// `drivers.json` is written 0600 and never logged. And this server
-// has to be able to *reach* the servers it drives — so a catalog on
-// somebody else's network stays with the app's generic OPDS path,
-// which is unchanged and still works.
+// Credentials for the driven servers live here now, not only in the
+// phone's Keychain. The phone's is hardware-backed and this is a file,
+// so that is a real downgrade wherever a password is what gets kept —
+// hence 0600, never logged, and `auth: "apikey"` below, which exists
+// so the better servers never hand us a password to keep at all.
+//
+// And this server has to be able to *reach* the servers it drives — so
+// a catalog on somebody else's network stays with the app's generic
+// OPDS path, which is unchanged and still works.
 //
 // ## The contract
 //
@@ -55,6 +58,39 @@
 //   capabilities()     -> string[]  any of: search, series, chapters,
 //                                   pages, progress, follow, download,
 //                                   extensions
+//   auth               "basic" | "apikey" | "none"  (default "basic")
+//   mintKey(source, {username, password})  -> {key, id}
+//   revokeKey(source)
+//
+// ## Credentials, and why `auth` exists
+//
+// "Every server wants a username and a password" is the same kind of
+// assumption `capabilities` exists to kill, and it is already false
+// for both drivers here. Suwayomi can run with `authMode = NONE`, in
+// which case there is nothing to send and nothing to keep. Komga would
+// rather be given an API key, and will mint one for you if you hand it
+// a password once.
+//
+// So a driver says how its family wants to be authenticated, and the
+// HTTP layer does the right thing on the way in:
+//
+//   "none"    nothing is stored, because nothing is needed
+//   "basic"   username and password, kept — the old behaviour
+//   "apikey"  the password is spent, not stored: `mintKey` exchanges
+//             it for a named key, the key is kept, the password is
+//             dropped before anything is written to disk
+//
+// The third is the one worth having. A key is revocable on its own
+// (`revokeKey` runs when a source is removed) and it is named on the
+// server that issued it, so the person can see what this service has
+// and take it away without changing a password they use elsewhere.
+//
+// What it is NOT is scoped. Checked against a live Komga 1.30.2:
+// creating a key takes `{comment}` and nothing else — no permission,
+// role, library or read-only field anywhere on the request or the key.
+// So a leaked key does everything the account does. This narrows the
+// blast radius in time and in name, not in authority, and saying
+// otherwise would be flattering it.
 //
 //   search(source, q)                  -> [SeriesSummary]
 //   series(source, id)                 -> Series
@@ -95,15 +131,25 @@ export const CAPABILITIES = [
   "extensions",
 ];
 
+/// What an API key is sent in, unless a source names something else.
+///
+/// Komga's, and common enough to be the default. A driver whose family
+/// disagrees stores `apiKeyHeader` on the source when it mints.
+export const API_KEY_HEADER = "X-API-Key";
+
 /// A driver's own fetch, with the source's credentials attached.
 ///
 /// Shared so that no driver has to remember the Basic-auth dance, and
-/// so there is exactly one place that knows a password is being sent.
+/// so there is exactly one place that knows a secret is being sent.
 export async function call(source, path, { method = "GET", body, headers = {}, timeout = 60_000 } = {}) {
   const url = new URL(path, source.baseUrl).toString();
 
   const sent = { accept: "application/json", ...headers };
-  if (source.username) {
+  // A key wins over a password, because a source that has both is one
+  // mid-upgrade and the key is the one we mean to be using.
+  if (source.apiKey) {
+    sent[(source.apiKeyHeader || API_KEY_HEADER).toLowerCase()] = source.apiKey;
+  } else if (source.username) {
     const raw = `${source.username}:${source.password ?? ""}`;
     sent.authorization = `Basic ${Buffer.from(raw).toString("base64")}`;
   }

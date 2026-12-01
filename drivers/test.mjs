@@ -19,7 +19,7 @@
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,8 +120,12 @@ function fakeSuwayomi() {
 }
 
 /// A Komga that knows one series and two books.
-function fakeKomga() {
-  const seen = { progress: null };
+function fakeKomga({ canMintKeys = true } = {}) {
+  // `keys` is what the real Komga would show the person under their
+  // account; `sawKey` records whether the service actually used one
+  // afterwards, which is the difference between minting a key and
+  // minting a key and then ignoring it.
+  const seen = { progress: null, keys: [], sawKey: null, sawBasic: null, minted: 0 };
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
@@ -133,6 +137,42 @@ function fakeKomga() {
       res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(json) });
       res.end(json);
     };
+
+    // Which credential arrived, remembered for every request so a
+    // check can ask what the service has been using since.
+    if (req.headers["x-api-key"]) seen.sawKey = req.headers["x-api-key"];
+    if (req.headers.authorization?.startsWith("Basic ")) seen.sawBasic = req.headers.authorization;
+
+    if (url.pathname === "/api/v2/users/me/api-keys") {
+      if (req.method === "POST") {
+        if (!canMintKeys) return reply({ error: "no such endpoint" }, 404);
+        // The real one needs the password; refusing without it is what
+        // makes "the password is spent, once" a real statement.
+        if (!req.headers.authorization?.startsWith("Basic ")) {
+          return reply({ error: "unauthorized" }, 401);
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString() || "{}");
+        seen.minted++;
+        const made = {
+          id: `key-${seen.minted}`,
+          key: `minted-key-${seen.minted}`,
+          comment: body.comment ?? "",
+          userId: "usr-1",
+          createdDate: "2026-01-01T00:00:00Z",
+          lastModifiedDate: "2026-01-01T00:00:00Z",
+        };
+        seen.keys.push(made);
+        return reply(made);
+      }
+      if (req.method === "GET") return reply(seen.keys);
+    }
+
+    const keyMatch = url.pathname.match(/^\/api\/v2\/users\/me\/api-keys\/(.+)$/);
+    if (keyMatch && req.method === "DELETE") {
+      seen.keys = seen.keys.filter((k) => k.id !== decodeURIComponent(keyMatch[1]));
+      res.writeHead(204).end();
+      return;
+    }
 
     if (url.pathname === "/api/v1/series" ) {
       return reply({ content: [
@@ -239,6 +279,64 @@ const main = async () => {
         && addKom.body.source.capabilities.includes("pages"),
       `${addSuw.body.source.capabilities} vs ${addKom.body.source.capabilities}`
     );
+
+    // --- what gets kept, and what gets spent --------------------------
+    //
+    // The whole point of `auth: "apikey"`: a password handed to a
+    // Komga should be exchanged for a key and then be gone, including
+    // from the file on disk. These run against their own fake servers
+    // so the recorded credentials belong to one scenario each.
+
+    check("a source given no credentials keeps none",
+      addKom.body.source?.auth === "none", `auth was ${addKom.body.source?.auth}`);
+
+    const minting = fakeKomga();
+    const mintURL = await listen(minting.server);
+    const addMint = await call(base, "POST", "/sources", {
+      name: "Komga with a password", baseUrl: mintURL,
+      username: "reader", password: "hunter2-not-a-real-one",
+    });
+    const M = addMint.body.source?.id;
+
+    check("a password is exchanged for a key",
+      addMint.body.source?.auth === "apikey" && minting.seen.minted === 1,
+      `auth ${addMint.body.source?.auth}, minted ${minting.seen.minted}`);
+
+    check("the key is named for whoever reads it later",
+      minting.seen.keys[0]?.comment === "Shelf server",
+      JSON.stringify(minting.seen.keys[0]?.comment));
+
+    const onDisk = await readFile(join(dir, "drivers.json"), "utf8");
+    check("and the password never reaches the disk",
+      !onDisk.includes("hunter2-not-a-real-one") && onDisk.includes("minted-key-1"),
+      onDisk.includes("hunter2-not-a-real-one") ? "the password is in drivers.json" : "no key stored");
+
+    minting.seen.sawBasic = null;
+    await call(base, "GET", `/sources/${M}/series/ser-1`);
+    check("later requests carry the key, not a password",
+      minting.seen.sawKey === "minted-key-1" && minting.seen.sawBasic === null,
+      `key ${minting.seen.sawKey}, basic ${minting.seen.sawBasic ? "sent" : "none"}`);
+
+    const goneMint = await call(base, "DELETE", `/sources/${M}`);
+    check("removing the source hands the key back",
+      goneMint.body.revoked === true && minting.seen.keys.length === 0,
+      `revoked ${goneMint.body.revoked}, ${minting.seen.keys.length} left`);
+    minting.server.close();
+
+    // A Komga too old for /api-keys must not make adding a source
+    // fail. It falls back to the password and says that it did, which
+    // is the part that matters: the app can tell the person the truth.
+    const oldKomga = fakeKomga({ canMintKeys: false });
+    const oldURL = await listen(oldKomga.server);
+    const addOld = await call(base, "POST", "/sources", {
+      name: "Older Komga", baseUrl: oldURL,
+      username: "reader", password: "second-not-a-real-one",
+    });
+    check("a server that cannot mint falls back and says so",
+      addOld.status === 201 && addOld.body.source?.auth === "basic",
+      `status ${addOld.status}, auth ${addOld.body.source?.auth}`);
+    await call(base, "DELETE", `/sources/${addOld.body.source?.id}`);
+    oldKomga.server.close();
 
     const listed = await call(base, "GET", "/sources");
     check("a password is never handed back",

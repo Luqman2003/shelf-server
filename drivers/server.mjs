@@ -99,6 +99,11 @@ function publicSource(source) {
     publicUrl: source.publicUrl ?? source.baseUrl,
     kind: driver?.kind ?? null,
     capabilities: driver ? driver.capabilities() : [],
+    // How this one is authenticated, as it actually ended up — not
+    // what the driver would have preferred. A source whose key could
+    // not be minted says "basic", so the app can tell the person that
+    // their password is being kept after all.
+    auth: source.apiKey ? "apikey" : source.username ? "basic" : "none",
   };
 }
 
@@ -158,6 +163,49 @@ function require(driver, capability) {
   }
 }
 
+/// Decide what this service ends up holding for a source, and hold as
+/// little as possible.
+///
+/// Three outcomes, driven by what the driver says its family wants:
+///
+///   "none"    nothing is kept, even if credentials were offered
+///   "apikey"  the password is spent on a key and then dropped — it is
+///             never written to `drivers.json`, because `save()` only
+///             ever runs after this
+///   "basic"   the password is kept, which is the old behaviour and
+///             still the only option for a server with no keys
+///
+/// Minting is best effort on purpose. A Komga too old for `/api-keys`,
+/// or one that is briefly unreachable, should not turn adding a source
+/// into a failure — it should fall back to the password and *say* so,
+/// which `publicSource` does by reporting the style that actually
+/// happened rather than the one the driver asked for.
+async function settleCredentials(source, driver) {
+  const style = driver.auth ?? "basic";
+
+  if (style === "none") {
+    delete source.username;
+    delete source.password;
+    return;
+  }
+
+  if (style !== "apikey" || !driver.mintKey || !source.password) return;
+
+  try {
+    const { key, id } = await driver.mintKey(source, {
+      username: source.username,
+      password: source.password,
+    });
+    source.apiKey = key;
+    source.apiKeyId = id ?? undefined;
+    // The whole point. Nothing below this line has the password, and
+    // `save()` has not run yet, so it never reaches the disk.
+    delete source.password;
+  } catch (error) {
+    console.error(`could not mint a key for ${source.name}: ${error.message}`);
+  }
+}
+
 // ------------------------------------------------------------ routes
 
 async function route(req, res, url) {
@@ -202,6 +250,8 @@ async function route(req, res, url) {
     const driver = await resolve(source);
     if (!driver) throw new DriverError("no driver recognises that server", 422);
 
+    await settleCredentials(source, driver);
+
     sources.push(source);
     await save();
     return send(res, 201, { source: publicSource(source) });
@@ -209,12 +259,31 @@ async function route(req, res, url) {
 
   const sourceMatch = path.match(/^\/sources\/([A-Za-z0-9_-]+)$/);
   if (req.method === "DELETE" && sourceMatch) {
-    const before = sources.length;
-    sources = sources.filter((s) => s.id !== sourceMatch[1]);
-    resolved.delete(sourceMatch[1]);
-    if (sources.length === before) throw new DriverError("no such source", 404);
+    const going = sources.find((s) => s.id === sourceMatch[1]);
+    if (!going) throw new DriverError("no such source", 404);
+
+    // Hand the key back before forgetting it. A key that can be taken
+    // away is most of why we asked for one instead of keeping the
+    // password, and a removal that quietly leaves a live key behind
+    // makes the exchange a worse deal than the thing it replaced.
+    const driver = resolved.get(going.id);
+    let revoked = false;
+    if (going.apiKey && driver?.revokeKey) {
+      try {
+        await driver.revokeKey(going);
+        revoked = true;
+      } catch (error) {
+        // Not fatal: the person asked for this source to be gone, and
+        // a server that is down right now must not prevent that. The
+        // key stays visible in the driven server for them to delete.
+        console.error(`could not revoke key for ${going.id}: ${error.message}`);
+      }
+    }
+
+    sources = sources.filter((s) => s.id !== going.id);
+    resolved.delete(going.id);
     await save();
-    return send(res, 200, { removed: true });
+    return send(res, 200, { removed: true, revoked });
   }
 
   // --- everything below acts on one source --------------------------

@@ -66,6 +66,12 @@ export const suwayomi = {
     "progress", "follow", "download", "extensions",
   ],
 
+  // Suwayomi has no API keys. Its `server.authMode` is NONE, BASIC_AUTH,
+  // SIMPLE_LOGIN or UI_LOGIN, and the first is the default — so most
+  // installs hand this service no credentials at all and nothing about
+  // them is written down. Declared "basic" for the ones that do.
+  auth: "basic",
+
   /// Asks whether the schema defines a type only this family has.
   ///
   /// Not vendor-neutral, and worth being honest about: there is no
