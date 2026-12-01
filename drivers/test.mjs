@@ -244,6 +244,34 @@ const main = async () => {
     check("a password is never handed back",
       !JSON.stringify(listed.body).includes("password"));
 
+    // The two addresses of a driven server. Metadata comes through
+    // this service, pages are fetched by the phone, so a page URL has
+    // to be built from the address the phone was given.
+    const twoWay = await call(base, "POST", "/sources", {
+      name: "Reachable two ways", baseUrl: suwURL, publicUrl: "https://outside.example:8443",
+    });
+    check("a source can be reached one way and served another",
+      twoWay.body.source?.publicUrl === "https://outside.example:8443",
+      JSON.stringify(twoWay.body.source));
+    const T = twoWay.body.source?.id;
+    const outside = await call(base, "GET", `/sources/${T}/chapters/55/pages`);
+    check("pages are addressed as the phone sees the server",
+      outside.body.pages?.[0]?.startsWith("https://outside.example:8443"),
+      JSON.stringify(outside.body.pages));
+    const outsideCover = await call(base, "GET", `/sources/${T}/search?q=jujutsu`);
+    check("so are covers",
+      outsideCover.body.results?.[0]?.cover?.startsWith("https://outside.example:8443"),
+      String(outsideCover.body.results?.[0]?.cover));
+    const badPublic = await call(base, "POST", "/sources", {
+      baseUrl: suwURL, publicUrl: "suwayomi:4567",
+    });
+    check("a publicUrl without a scheme is refused", badPublic.status === 400, `got ${badPublic.status}`);
+    await call(base, "DELETE", `/sources/${T}`);
+    const defaulted = await call(base, "GET", "/sources");
+    check("publicUrl defaults to the service's own address",
+      defaulted.body.sources?.every((s) => s.publicUrl === s.baseUrl),
+      JSON.stringify(defaulted.body.sources?.map((s) => [s.baseUrl, s.publicUrl])));
+
     // --- the same contract over both ---------------------------------
     const sSearch = await call(base, "GET", `/sources/${S}/search?q=jujutsu`);
     check("Suwayomi search returns the common shape",

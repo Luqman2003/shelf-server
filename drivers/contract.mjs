@@ -30,6 +30,11 @@
 //
 // ## What it costs, said plainly
 //
+// A source is `{ baseUrl, publicUrl?, username?, password? }`:
+// `baseUrl` is how THIS service reaches the server and `publicUrl` is
+// how the PHONE does, defaulting to the same. See `absolute` below for
+// why that distinction is not optional.
+//
 // Credentials for the driven servers live here now, not in the
 // phone's Keychain. That is a real downgrade and the reason
 // `drivers.json` is written 0600 and never logged. And this server
@@ -138,12 +143,25 @@ export async function call(source, path, { method = "GET", body, headers = {}, t
 /// An absolute URL on the driven server, for things the phone fetches
 /// itself — page images, covers.
 ///
-/// The phone has to be able to reach these, which is why they are
-/// absolute and why this server never proxies the bytes: a chapter is
-/// tens of megabytes and putting it through here twice would be a
-/// waste of somebody's upstream.
+/// Built on `publicUrl`, not `baseUrl`, and the difference is the
+/// whole point of this function existing.
+///
+/// A driven server has two addresses. This service reaches it one way
+/// — often a container name on a private network, `http://suwayomi:4567`
+/// — and the phone reaches it another, over whatever VPN or hostname
+/// the person set up. They are usually the same and occasionally not,
+/// and the one that cannot be guessed is the phone's.
+///
+/// Getting this wrong is invisible until somebody opens a chapter:
+/// metadata all arrives correctly, because this service fetched it,
+/// and then every page fails, because the phone was handed an address
+/// only this container can resolve.
+///
+/// Absolute, and never proxied through here: a chapter is tens of
+/// megabytes and putting it through this service would waste
+/// somebody's upstream twice over.
 export function absolute(source, path) {
-  return new URL(path, source.baseUrl).toString();
+  return new URL(path, source.publicUrl || source.baseUrl).toString();
 }
 
 export class DriverError extends Error {

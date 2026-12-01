@@ -96,6 +96,7 @@ function publicSource(source) {
     id: source.id,
     name: source.name,
     baseUrl: source.baseUrl,
+    publicUrl: source.publicUrl ?? source.baseUrl,
     kind: driver?.kind ?? null,
     capabilities: driver ? driver.capabilities() : [],
   };
@@ -180,10 +181,19 @@ async function route(req, res, url) {
       throw new DriverError("baseUrl must be an http(s) URL", 400);
     }
 
+    // How the phone will reach it, which is not always how this
+    // service does. Defaults to the same, and `contract.mjs` explains
+    // what goes wrong when they differ and nobody said so.
+    const publicUrl = String(body.publicUrl ?? "").trim();
+    if (publicUrl && !/^https?:\/\//.test(publicUrl)) {
+      throw new DriverError("publicUrl must be an http(s) URL", 400);
+    }
+
     const source = {
       id: randomBytes(6).toString("hex"),
       name: String(body.name ?? "").trim() || new URL(baseUrl).host,
       baseUrl,
+      publicUrl: publicUrl || undefined,
       username: body.username ? String(body.username) : undefined,
       password: body.password ? String(body.password) : undefined,
       kind: body.kind ? String(body.kind) : undefined,
