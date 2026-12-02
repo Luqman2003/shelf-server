@@ -100,6 +100,61 @@ fi
 # database in it, and an add-on like shelf-novels writes EPUBs into it.
 mkdir -p data/books
 
+# --- is one of these already running here? -----------------------------
+#
+# A second copy of this stack on one host does NOT come up beside the
+# first, whatever the absence of `container_name` suggests. What a
+# service answers to on the shared network is its *service* name —
+# `opdshelf`, `club`, `drivers` — and the network is deliberately named
+# rather than project-prefixed, because add-ons have to be able to write
+# it down. So two copies both answer to `opdshelf`, Docker's DNS hands
+# out whichever it feels like, and the two have different generated
+# passwords and different data directories.
+#
+# What that looks like from the outside is a catalog that rejects the
+# right password about half the time and a club that intermittently
+# cannot find your membership. It took a while to work out from the
+# symptom, so this refuses rather than letting anyone else do that.
+#
+# Add-ons joining this network from their own projects are the normal
+# case and are not the problem; only another project claiming one of
+# OUR service names is.
+network="${SHELF_NETWORK:-shelf}"
+project="${COMPOSE_PROJECT_NAME:-$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')}"
+
+if docker network inspect "$network" >/dev/null 2>&1; then
+  clash=$(docker ps -a --filter "network=${network}" \
+            --format '{{.Label "com.docker.compose.project"}}/{{.Label "com.docker.compose.service"}}' |
+          awk -F/ -v me="$project" \
+            '$1 != "" && $1 != me && ($2 == "caddy" || $2 == "opdshelf" || $2 == "club" || $2 == "drivers")' |
+          sort -u)
+  if [ -n "$clash" ]; then
+    warn "Another Shelf server is already on the '${network}' network:"
+    printf '%s\n' "$clash" | sed 's|^|    |' >&2
+    warn ""
+    warn "Two of these cannot share a network: both answer to the same"
+    warn "service names, so the catalog and the club would each get"
+    warn "whichever copy Docker picked, with different passwords and"
+    warn "different books."
+    warn ""
+    warn "Use the one you have, or take it down first:"
+    warn "    cd <that directory> && ${COMPOSE[*]} down"
+    die "Not starting a second copy."
+  fi
+fi
+
+# Nothing else may own the port either. Without this the readiness check
+# below passes against somebody ELSE's catalog on the same port and the
+# installer cheerfully prints a password that opens nothing.
+#
+# Skipped when this project already has containers, because then the
+# thing answering is this stack and re-running is supposed to be a
+# no-op. Re-running is the normal way to pick up a changed .env.
+if [ -z "$(docker ps -aq --filter "label=com.docker.compose.project=${project}" 2>/dev/null)" ] &&
+   curl -fsS -o /dev/null "http://127.0.0.1:${OPDS_PORT:-3000}/healthz" 2>/dev/null; then
+  die "Something is already serving a Shelf catalog on port ${OPDS_PORT:-3000}. Stop it, or set OPDS_PORT in .env to a free port."
+fi
+
 # --- up ----------------------------------------------------------------
 
 say "Building and starting…"
