@@ -15,13 +15,9 @@ for installing it.
 | `club/backup.mjs` | ~150 | snapshots of `club.db`, and the retention that keeps them from eating the disk |
 | `club/test.mjs` | ~400 | 60 end-to-end checks against a real server on a throwaway database |
 | `club/Dockerfile` | 24 | `node:22-alpine`, two files, no dependencies |
-| `drivers/contract.mjs` | ~155 | what a driver is, the shared fetch, and why drivers live here |
-| `drivers/suwayomi.mjs` | ~300 | Suwayomi, over GraphQL: search, follow, download, extensions |
-| `drivers/komga.mjs` | ~150 | Komga, over REST: a library server, so fewer capabilities |
-| `drivers/server.mjs` | ~340 | the HTTP contract the app speaks, and the source list |
-| `drivers/test.mjs` | ~400 | 32 checks against fake upstreams, plus 3 against a real server |
-| `Caddyfile` | ~55 | one origin, five routes |
-| `docker-compose.yml` | ~120 | caddy + opdshelf + club + drivers |
+| `drivers/*` | ~1200 | the previous design, no longer on the path — see below |
+| `Caddyfile` | ~60 | one origin, six routes |
+| `docker-compose.yml` | ~125 | caddy + opdshelf + club + drivers |
 | `web/setup.html` | ~150 | the QR pairing page, filled in at request time |
 | `install.sh` | ~145 | writes `.env`, starts the stack, prints the credentials once |
 
@@ -170,38 +166,52 @@ Without that check a restarting container writes a backup per boot and
 Restoring is in the README. The step people skip is removing the stale
 `-wal` and `-shm`, which is how a restore becomes a corruption.
 
-## The drivers: one contract, however many servers
+## How content actually arrives (read this first)
 
-OPDS says what a server *has*. It has no words for searching inside a
-source's own extensions, following a series, remembering the page you
-reached, or installing an extension — those are verbs, and OPDS
-describes nouns. So those live here, behind one HTTP contract, and the
-app speaks only that.
+Everything on a phone's shelf is **a file in `data/books`**, served by
+OPDShelf as an ordinary OPDS entry. There is no second path.
 
-This is the shape Jellyfin uses: the providers live in the server and
-the clients stay thin. Tachiyomi puts extensions in the app only
-because it has no server to put them in, and Suwayomi exists precisely
-because somebody moved them onto one.
+```
+shelf-novels  →  EPUB  ┐
+                       ├→  data/books  →  opdshelf  →  the app
+shelf-manga   →  CBZ   ┘
+```
 
-**A driver is one file and one line.** `drivers/<name>.mjs` exporting
-the object `contract.mjs` describes, and its name in the `DRIVERS`
-array at the top of `server.mjs`. Nothing else changes — not the
-contract, not the app, not the catalog.
+Both fetchers are add-ons in their own repos, joining the `shelf`
+network, routed by Caddy at `/discover` and `/manga`. They speak the
+**same routes** — `/search`, `/follow`, `/jobs/:id`, `/library`,
+`/sync` — which is why the app has one client for both. A fetcher that
+is not installed answers 502, which the app treats as "this server
+serves books but cannot go and find new ones", a state it has a screen
+for.
 
-**What a driver omits is not offered.** `capabilities()` is the whole
-mechanism: Komga has no extensions and nothing to follow, so it claims
-neither, the HTTP layer answers 501 for those routes, and the app
-draws neither button. Capabilities are discovered, never assumed —
-which is why adding Komga needed no app change at all.
+The important property: a chapter the server fetched is a file you own,
+in a format anything can open, with its metadata inside it. It survives
+the fetcher, the manga server, and the source going away.
 
-**Credentials for the driven servers live in `data/drivers.json`**,
-written `0600`. That is a real downgrade from the phone's keychain and
-the honest cost of this design; the app asks before handing a source
-over, and that file is never logged and never returned by any route.
+## `drivers/` is no longer on the path
 
-**This server has to be able to reach the servers it drives.** A
-catalog on somebody else's network stays on the app's generic OPDS
-path, which is untouched and still works.
+The `drivers` service is still in this repo and still in
+`docker-compose.yml`, but **the app no longer calls it.** It was the
+previous design: one HTTP contract over whatever manga servers you
+pointed it at, with the app driving them live — searching their
+extensions, following series, streaming pages, syncing progress.
+
+That was replaced because it meant two parallel stacks in the app: a
+file-and-catalog path for novels, and a live-server path for manga,
+with their own models, readers, progress and identities. shelf-manga
+does the same fetching and writes CBZ files into the catalog instead,
+so manga and novels became one thing.
+
+What is still worth reading in there: `contract.mjs` explains the
+capability model (`capabilities()` as the whole mechanism, 501 for an
+unclaimed route) and the `baseUrl` / `publicUrl` split, both of which
+shelf-manga inherited. `suwayomi.mjs` is the ancestor of
+shelf-manga's engine.
+
+It is a candidate for deletion. Nothing depends on it; removing it also
+removes `data/drivers.json`, which is the only file on this server that
+holds somebody else's password.
 
 ## Things that will bite
 
