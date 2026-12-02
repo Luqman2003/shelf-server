@@ -43,17 +43,39 @@ read_port() {
 
 guess_origin() {
   local port="${1:-3000}"
-  local ip="" name=""
+  local ip="" name="" served=""
 
-  # Tailscale first: that address works from anywhere, which a LAN
-  # address does not.
   if command -v tailscale >/dev/null 2>&1; then
+    # Already published over HTTPS? Then that is the answer, and it is
+    # a better one than anything guessed: `tailscale serve` terminates
+    # TLS and proxies to a local port, so if it is already pointed at
+    # ours, that URL is exactly the origin the phone will use.
+    #
+    # Worth looking before guessing, because the guess below can only
+    # produce plain HTTP, and BASE_URL is what the catalog writes into
+    # every download, cover and page link. Get it wrong and the app
+    # talks to one origin while being handed links on another: it
+    # resolves credentials by origin, so covers and page streams come
+    # back 401 with nothing else looking broken.
+    served=$(tailscale serve status 2>/dev/null | awk -v p=":${port}$" '
+      /^https:\/\// { host = $1; next }
+      host != "" && /proxy[[:space:]]+http/ {
+        for (i = 1; i <= NF; i++) if ($i ~ /^http:\/\//) {
+          if ($i ~ p) { print host; exit }
+        }
+      }')
+    [ -n "$served" ] && { echo "$served"; return; }
+
     # The MagicDNS name is nicer than the IP and is what HTTPS needs
     # later. Reading it out of the JSON by hand is unreliable — DNSName
-    # appears once per peer — so use jq when it is there and fall back
-    # to the address when it is not.
+    # appears once per peer — so prefer jq, then fall back to asking
+    # for just this machine, which prints one line and no peers.
     if command -v jq >/dev/null 2>&1; then
       name=$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')
+    fi
+    if [ -z "$name" ]; then
+      name=$(tailscale status --self --peers=false --json 2>/dev/null |
+               tr ',' '\n' | awk -F'"' '/"DNSName"/ {print $4; exit}' | sed 's/\.$//')
     fi
     [ -n "$name" ] && { echo "http://${name}:${port}"; return; }
     ip=$(tailscale ip -4 2>/dev/null | awk 'NR==1{print; exit}')
@@ -85,6 +107,21 @@ else
     warn "Re-run as: ./install.sh http://<address>:3000"
     warn "Continuing with BASE_URL blank — the catalog will browse but"
     warn "downloads will fail from anything except this machine."
+  elif [ -z "${1:-}" ] && printf '%s' "$origin" | grep -qE '^http://([0-9]{1,3}\.){3}[0-9]{1,3}(:|$)'; then
+    # A bare IP over plain HTTP is the weakest guess this can make, and
+    # it is the one that fails in a way nobody connects to this moment:
+    # BASE_URL goes into every download, cover and page link, the app
+    # resolves credentials by origin, and iOS will not load plain HTTP
+    # anyway. Said now rather than discovered later as "covers do not
+    # appear".
+    warn "Only found an IP address: ${origin}"
+    warn ""
+    warn "That will serve, but the app needs HTTPS and one origin. If you"
+    warn "reach this box by another name — a Tailscale MagicDNS name, a"
+    warn "reverse proxy, a domain — re-run with it:"
+    warn "    ./install.sh https://<that-name>"
+    warn ""
+    warn "You can also change BASE_URL in .env later and re-run this."
   fi
 
   sed -e "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=${password}|" \
