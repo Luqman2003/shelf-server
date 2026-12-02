@@ -15,9 +15,8 @@ for installing it.
 | `club/backup.mjs` | ~150 | snapshots of `club.db`, and the retention that keeps them from eating the disk |
 | `club/test.mjs` | ~400 | 60 end-to-end checks against a real server on a throwaway database |
 | `club/Dockerfile` | 24 | `node:22-alpine`, two files, no dependencies |
-| `drivers/*` | ~1200 | the previous design, no longer on the path — see below |
 | `Caddyfile` | ~60 | one origin, six routes |
-| `docker-compose.yml` | ~125 | caddy + opdshelf + club + drivers |
+| `docker-compose.yml` | ~100 | caddy + opdshelf + club |
 | `web/setup.html` | ~150 | the QR pairing page, filled in at request time |
 | `install.sh` | ~145 | writes `.env`, starts the stack, prints the credentials once |
 
@@ -30,21 +29,11 @@ somebody's house.
 
 ```bash
 node club/test.mjs
-node drivers/test.mjs
 ```
 
 It spawns the real server against a temporary database and drives it
 over HTTP, so what is tested is what a phone would get: status codes,
 tokens, and the refusals. No mocks. Sixty checks, about four seconds.
-
-`drivers/test.mjs` runs the real service against a **fake Suwayomi**
-and a **fake Komga**, which is what makes it runnable with no manga
-server and no network. Give it a real one and it also checks the
-things a fake cannot prove:
-
-```bash
-SUWAYOMI_URL=http://127.0.0.1:4567 node drivers/test.mjs
-```
 
 **If you change a route, add a check.** The suite is the only reason
 anyone can touch this file confidently, and it is cheap to extend —
@@ -189,29 +178,26 @@ The important property: a chapter the server fetched is a file you own,
 in a format anything can open, with its metadata inside it. It survives
 the fetcher, the manga server, and the source going away.
 
-## `drivers/` is no longer on the path
+## What `drivers/` was
 
-The `drivers` service is still in this repo and still in
-`docker-compose.yml`, but **the app no longer calls it.** It was the
-previous design: one HTTP contract over whatever manga servers you
-pointed it at, with the app driving them live — searching their
-extensions, following series, streaming pages, syncing progress.
+Deleted. Worth knowing about, because the shape of shelf-manga came
+out of it and the git history is where it still lives.
 
-That was replaced because it meant two parallel stacks in the app: a
-file-and-catalog path for novels, and a live-server path for manga,
-with their own models, readers, progress and identities. shelf-manga
-does the same fetching and writes CBZ files into the catalog instead,
-so manga and novels became one thing.
+It was the previous design: one HTTP contract over whatever manga
+servers you pointed it at, with the app driving them live — searching
+their extensions, following series, streaming pages, syncing progress.
 
-What is still worth reading in there: `contract.mjs` explains the
-capability model (`capabilities()` as the whole mechanism, 501 for an
-unclaimed route) and the `baseUrl` / `publicUrl` split, both of which
-shelf-manga inherited. `suwayomi.mjs` is the ancestor of
-shelf-manga's engine.
+That meant two parallel stacks in the app: a file-and-catalog path for
+novels and a live-server path for manga, with their own models,
+readers, progress and identities. shelf-manga does the same fetching
+and writes CBZ files into the catalog instead, so manga and novels
+became one thing. Its engine is a descendant of `drivers/suwayomi.mjs`,
+and its capability model — `capabilities()` as the whole mechanism,
+501 for an unclaimed route, the `baseUrl` / `publicUrl` split — came
+from `drivers/contract.mjs`.
 
-It is a candidate for deletion. Nothing depends on it; removing it also
-removes `data/drivers.json`, which is the only file on this server that
-holds somebody else's password.
+Removing it also removed `data/drivers.json`, which was the only file
+on this server that held somebody else's password.
 
 ## Things that will bite
 

@@ -54,15 +54,6 @@
 		reverse_proxy club:3002
 	}
 
-	# Drivers: one contract over whatever other servers this box
-	# drives. Behind the same credential as everything else, and
-	# deliberately not a proxy for page images — those are absolute
-	# URLs on the driven server, so a chapter does not travel through
-	# here twice.
-	handle_path /drivers/* {
-		reverse_proxy drivers:3003
-	}
-
 	handle {
 		reverse_proxy opdshelf:3000
 	}

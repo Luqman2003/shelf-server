@@ -142,7 +142,7 @@ mkdir -p data/books
 # A second copy of this stack on one host does NOT come up beside the
 # first, whatever the absence of `container_name` suggests. What a
 # service answers to on the shared network is its *service* name —
-# `opdshelf`, `club`, `drivers` — and the network is deliberately named
+# `opdshelf`, `club` — and the network is deliberately named
 # rather than project-prefixed, because add-ons have to be able to write
 # it down. So two copies both answer to `opdshelf`, Docker's DNS hands
 # out whichever it feels like, and the two have different generated
@@ -163,7 +163,7 @@ if docker network inspect "$network" >/dev/null 2>&1; then
   clash=$(docker ps -a --filter "network=${network}" \
             --format '{{.Label "com.docker.compose.project"}}/{{.Label "com.docker.compose.service"}}' |
           awk -F/ -v me="$project" \
-            '$1 != "" && $1 != me && ($2 == "caddy" || $2 == "opdshelf" || $2 == "club" || $2 == "drivers")' |
+            '$1 != "" && $1 != me && ($2 == "caddy" || $2 == "opdshelf" || $2 == "club")' |
           sort -u)
   if [ -n "$clash" ]; then
     warn "Another Shelf server is already on the '${network}' network:"
