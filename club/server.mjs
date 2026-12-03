@@ -179,6 +179,9 @@ addColumn("club", "color", "INTEGER NOT NULL DEFAULT 0");
 addColumn("member", "renames_left", "INTEGER NOT NULL DEFAULT 3");
 addColumn("member", "auto_join", "INTEGER NOT NULL DEFAULT 0");
 addColumn("thread", "book_id", "TEXT");
+// A reader's stars for a book, 0.5–5, shown to the rest of the group.
+// Null until they rate it; their app clears it if they stop sharing.
+addColumn("reader", "rating", "REAL");
 
 // Every one-book club gets its book as a row, with everyone in it
 // reading, and its threads pointed at it.
@@ -194,6 +197,19 @@ for (const club of db.prepare(
 }
 
 const accounts = createAccounts(db, { adminUser: ADMIN_USER, adminPassword: ADMIN_PASSWORD });
+
+// A copy of one account's profile — their name, ratings and favourite —
+// so a reinstalled phone can have them back. Opaque to the server: the
+// app writes it and reads it, and nothing here looks inside. Keyed by
+// the login, and like the account table never joined to a member row,
+// so it says nothing about which groups that person is in.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS profile (
+    account     TEXT PRIMARY KEY,
+    body        TEXT NOT NULL,
+    updated_at  INTEGER NOT NULL
+  );
+`);
 
 // -------------------------------------------------------------- bits
 
@@ -376,6 +392,30 @@ async function route(req, res, url) {
     return send(res, 200, me);
   }
 
+  // --- your profile backup --------------------------------------------
+  //
+  // Any signed-in account, for itself only: there is no way to name
+  // someone else's.
+  if (path === "/accounts/me/profile" && (req.method === "GET" || req.method === "PUT")) {
+    const account = signedIn(req);
+    if (!account) return challenge(res, req);
+    if (req.method === "GET") {
+      const row = db.prepare("SELECT body, updated_at FROM profile WHERE account = ?").get(account.name);
+      if (!row) return fail(res, 404, "no backup yet");
+      return send(res, 200, { profile: JSON.parse(row.body), updatedAt: row.updated_at });
+    }
+    const body = await readJSON(req, 512 * 1024);
+    if (!body.profile || typeof body.profile !== "object" || Array.isArray(body.profile)) {
+      return fail(res, 400, "profile must be an object");
+    }
+    const at = now();
+    db.prepare(
+      `INSERT INTO profile (account, body, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(account) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`
+    ).run(account.name, JSON.stringify(body.profile), at);
+    return send(res, 200, { updatedAt: at });
+  }
+
   // --- asking for a login -------------------------------------------
   //
   // Open, because the person asking has no login yet. They send a name
@@ -442,6 +482,7 @@ async function route(req, res, url) {
     if (nameMatch && req.method === "DELETE") {
       if (nameMatch[1] === ADMIN_USER) return fail(res, 400, "the admin account cannot be removed");
       if (!accounts.remove(nameMatch[1])) return fail(res, 404, "no such account");
+      db.prepare("DELETE FROM profile WHERE account = ?").run(nameMatch[1]);
       return send(res, 200, { ok: true });
     }
 
@@ -871,6 +912,26 @@ async function route(req, res, url) {
     return send(res, 200, { progress });
   }
 
+  // --- your stars for a book, for the group to see -------------------
+  const ratingMatch = path.match(/^\/books\/([A-Za-z0-9_-]+)\/rating$/);
+  if (req.method === "PUT" && ratingMatch) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+    const book = bookRow(ratingMatch[1]);
+    if (!book || book.club_id !== me.club_id) return fail(res, 404, "no such book");
+    const body = await readJSON(req);
+    let rating = null;
+    if (body.rating !== null && body.rating !== undefined) {
+      const n = Number(body.rating);
+      if (!Number.isFinite(n) || n < 0.5 || n > 5) return fail(res, 400, "rating is 0.5 to 5, or null");
+      rating = Math.round(n * 2) / 2;
+    }
+    const changed = db.prepare("UPDATE reader SET rating = ? WHERE book_id = ? AND member_id = ?")
+      .run(rating, book.id, me.id).changes;
+    if (!changed) return fail(res, 409, "join the book first");
+    return send(res, 200, { rating });
+  }
+
   // --- the host finishes or removes a book -----------------------------
   const bookMatch = path.match(/^\/books\/([A-Za-z0-9_-]+)$/);
   if (bookMatch && (req.method === "PATCH" || req.method === "DELETE")) {
@@ -953,7 +1014,7 @@ function bookFor(b, me) {
   const club = db.prepare("SELECT show_suggester FROM club WHERE id = ?").get(b.club_id);
   const readers = db
     .prepare(
-      `SELECT r.member_id, r.progress, m.display_name FROM reader r JOIN member m ON m.id = r.member_id
+      `SELECT r.member_id, r.progress, r.rating, m.display_name FROM reader r JOIN member m ON m.id = r.member_id
        WHERE r.book_id = ? ORDER BY r.joined_at`
     )
     .all(b.id);
@@ -981,6 +1042,7 @@ function bookFor(b, me) {
       memberId: r.member_id,
       displayName: r.display_name,
       progress: r.progress,
+      rating: r.rating ?? null,
       isYou: r.member_id === me.id,
     })),
   };

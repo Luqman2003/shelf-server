@@ -431,6 +431,18 @@ const main = async () => {
     const hostProg = await call(base, "PUT", `/books/${bid}/progress`, { token: host, body: { progress: 0.5 } });
     check("progress needs you to be reading", hostProg.status === 409);
 
+    const rated = await call(base, "PUT", `/books/${bid}/rating`, { token: ana, body: { rating: 4.4 } });
+    check("a rating is kept, in half stars", rated.status === 200 && rated.body.rating === 4.5, JSON.stringify(rated.body));
+    const seen = await call(base, "GET", `/clubs/${gid}`, { token: sam });
+    const anaRow = seen.body.books.find((b) => b.id === bid)?.readers.find((r) => r.displayName === "Ana");
+    check("the group sees a reader's stars", anaRow?.rating === 4.5, JSON.stringify(anaRow));
+    const badRating = await call(base, "PUT", `/books/${bid}/rating`, { token: ana, body: { rating: 7 } });
+    check("a rating past five is refused", badRating.status === 400);
+    const hostRating = await call(base, "PUT", `/books/${bid}/rating`, { token: host, body: { rating: 3 } });
+    check("rating needs you to be reading", hostRating.status === 409);
+    const cleared = await call(base, "PUT", `/books/${bid}/rating`, { token: ana, body: { rating: null } });
+    check("a rating can be taken back", cleared.status === 200 && cleared.body.rating === null);
+
     await call(base, "POST", `/clubs/${gid}/books`, { token: ana, body: { sourceRef: "lnreader:iron-garden" } });
     const third = await call(base, "POST", `/clubs/${gid}/books`, { token: ana, body: { sourceRef: "lnreader:dracula" } });
     check("books at once is a limit", third.status === 409, `got ${third.status}`);
@@ -520,6 +532,20 @@ const main = async () => {
     const meBrother = await call(base, "GET", "/accounts/me", { auth: brother });
     check("the new account can sign in", meBrother.status === 200 && meBrother.body.role === "user",
       JSON.stringify(meBrother.body));
+
+    const noBackup = await call(base, "GET", "/accounts/me/profile", { auth: brother });
+    check("no backup yet is a 404", noBackup.status === 404, `got ${noBackup.status}`);
+    const profile = { name: "Bro", ratings: { "ref:lnreader:x": 4 } };
+    const saved = await call(base, "PUT", "/accounts/me/profile", { auth: brother, body: { profile } });
+    check("a profile can be backed up", saved.status === 200 && saved.body.updatedAt > 0, `got ${saved.status}`);
+    const back = await call(base, "GET", "/accounts/me/profile", { auth: brother });
+    check("the backup comes back as written", JSON.stringify(back.body.profile) === JSON.stringify(profile), JSON.stringify(back.body));
+    const adminBack = await call(base, "GET", "/accounts/me/profile", { auth: basic });
+    check("one account cannot read another's backup", adminBack.status === 404, `got ${adminBack.status}`);
+    const anonBack = await call(base, "GET", "/accounts/me/profile", {});
+    check("a backup needs a login", anonBack.status === 401, `got ${anonBack.status}`);
+    const notObject = await call(base, "PUT", "/accounts/me/profile", { auth: brother, body: { profile: [1, 2] } });
+    check("a backup must be an object", notObject.status === 400, `got ${notObject.status}`);
 
     const brotherLists = await call(base, "GET", "/accounts", { auth: brother });
     check("an account cannot see the others", brotherLists.status === 403, `got ${brotherLists.status}`);
