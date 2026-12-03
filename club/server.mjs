@@ -131,6 +131,68 @@ if (!db.prepare("PRAGMA table_info(comment)").all().some((c) => c.name === "edit
   db.exec("ALTER TABLE comment ADD COLUMN edited_at INTEGER");
 }
 
+// --- groups that read more than one book ---------------------------
+//
+// A club began as one book. It is now a group with a shelf of its own:
+// books someone suggested, the people reading each, and the ones the
+// group has finished. `club.source_ref` stays for older apps, which
+// still read it as "the" book.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS book (
+    id           TEXT PRIMARY KEY,
+    club_id      TEXT NOT NULL REFERENCES club(id) ON DELETE CASCADE,
+    source_ref   TEXT NOT NULL,
+    title        TEXT NOT NULL DEFAULT '',
+    author       TEXT NOT NULL DEFAULT '',
+    cover_url    TEXT,
+    suggested_by TEXT,
+    status       TEXT NOT NULL DEFAULT 'open',
+    created_at   INTEGER NOT NULL,
+    finished_at  INTEGER,
+    expires_at   INTEGER
+  );
+
+  -- Who is reading which book, and how far along. Progress is a
+  -- fraction, never a location: the group sees that you are halfway,
+  -- not which page you were on at 2am.
+  CREATE TABLE IF NOT EXISTS reader (
+    book_id    TEXT NOT NULL REFERENCES book(id) ON DELETE CASCADE,
+    member_id  TEXT NOT NULL REFERENCES member(id) ON DELETE CASCADE,
+    progress   REAL NOT NULL DEFAULT 0,
+    joined_at  INTEGER NOT NULL,
+    PRIMARY KEY (book_id, member_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS book_by_club ON book(club_id);
+`);
+
+function addColumn(table, column, type) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
+}
+// 0 means no limit for both of these.
+addColumn("club", "books_at_once", "INTEGER NOT NULL DEFAULT 2");
+addColumn("club", "suggest_days", "INTEGER NOT NULL DEFAULT 7");
+addColumn("club", "show_suggester", "INTEGER NOT NULL DEFAULT 1");
+addColumn("club", "color", "INTEGER NOT NULL DEFAULT 0");
+addColumn("member", "renames_left", "INTEGER NOT NULL DEFAULT 3");
+addColumn("member", "auto_join", "INTEGER NOT NULL DEFAULT 0");
+addColumn("thread", "book_id", "TEXT");
+
+// Every one-book club gets its book as a row, with everyone in it
+// reading, and its threads pointed at it.
+for (const club of db.prepare(
+  "SELECT id, source_ref, created_at FROM club WHERE source_ref != '' AND id NOT IN (SELECT club_id FROM book)"
+).all()) {
+  const bookID = randomBytes(9).toString("base64url");
+  db.prepare("INSERT INTO book (id, club_id, source_ref, created_at) VALUES (?, ?, ?, ?)")
+    .run(bookID, club.id, club.source_ref, club.created_at);
+  db.prepare("INSERT INTO reader (book_id, member_id, joined_at) SELECT ?, id, joined_at FROM member WHERE club_id = ?")
+    .run(bookID, club.id);
+  db.prepare("UPDATE thread SET book_id = ? WHERE club_id = ? AND book_id IS NULL").run(bookID, club.id);
+}
+
 const accounts = createAccounts(db, { adminUser: ADMIN_USER, adminPassword: ADMIN_PASSWORD });
 
 // -------------------------------------------------------------- bits
@@ -398,19 +460,26 @@ async function route(req, res, url) {
     const name = String(body.name ?? "").trim();
     const sourceRef = String(body.sourceRef ?? "").trim();
     if (!name) return fail(res, 400, "name is required");
-    // The ref is what makes two people's copies comparable. A club
-    // without one is a club whose comments cannot be placed.
-    if (!/^[^\s:]+:\S+$/.test(sourceRef)) {
+    if (name.length > 60) return fail(res, 400, "that name is too long");
+    // A group can start empty now, and get its first book by
+    // suggestion. If one is given, the ref is what makes two people's
+    // copies comparable, so it has to be a real one.
+    if (sourceRef && !validRef(sourceRef)) {
       return fail(res, 400, "sourceRef must look like plugin:path");
     }
 
     const clubId = id();
+    const memberId = id();
     const token = secret();
-    db.prepare("INSERT INTO club (id, name, source_ref, created_at) VALUES (?, ?, ?, ?)")
-      .run(clubId, name, sourceRef, now());
+    const color = Number.isInteger(body.color) ? Math.abs(body.color) % 16 : Math.floor(Math.random() * 6);
+    db.prepare("INSERT INTO club (id, name, source_ref, created_at, color) VALUES (?, ?, ?, ?, ?)")
+      .run(clubId, name, sourceRef, now(), color);
     db.prepare(
       "INSERT INTO member (id, club_id, display_name, token_hash, role, joined_at) VALUES (?, ?, ?, ?, ?, ?)"
-    ).run(id(), clubId, String(body.displayName ?? "Host").trim() || "Host", hash(token), "owner", now());
+    ).run(memberId, clubId, String(body.displayName ?? "Host").trim().slice(0, 40) || "Host", hash(token), "owner", now());
+    if (sourceRef) {
+      addBook(clubId, memberId, { sourceRef, title: body.title, author: body.author, coverURL: body.coverURL });
+    }
 
     return send(res, 201, { club: { id: clubId, name, sourceRef }, token });
   }
@@ -563,11 +632,21 @@ async function route(req, res, url) {
       return fail(res, 400, "anchor.exact is required");
     }
 
+    // Which of the group's books the passage is in. Older apps send
+    // none; their thread goes on the group's first book.
+    let bookID = body.bookId ? String(body.bookId) : null;
+    if (bookID) {
+      const book = bookRow(bookID);
+      if (!book || book.club_id !== me.club_id) return fail(res, 404, "no such book");
+    } else {
+      bookID = db.prepare("SELECT id FROM book WHERE club_id = ? ORDER BY created_at LIMIT 1").get(me.club_id)?.id ?? null;
+    }
+
     const threadID = id();
     const now_ = now();
     db.prepare(
-      "INSERT INTO thread (id, club_id, anchor, created_by, created_at) VALUES (?, ?, ?, ?, ?)"
-    ).run(threadID, me.club_id, JSON.stringify(anchor), me.id, now_);
+      "INSERT INTO thread (id, club_id, anchor, created_by, created_at, book_id) VALUES (?, ?, ?, ?, ?, ?)"
+    ).run(threadID, me.club_id, JSON.stringify(anchor), me.id, now_, bookID);
     db.prepare(
       "INSERT INTO comment (id, thread_id, member_id, body, created_at) VALUES (?, ?, ?, ?, ?)"
     ).run(id(), threadID, me.id, text, now_);
@@ -584,9 +663,10 @@ async function route(req, res, url) {
     // chapter you are on and when, which is a reading diary kept on
     // someone else's machine; one request on open tells them only that
     // you opened the book.
-    const rows = db
-      .prepare("SELECT id FROM thread WHERE club_id = ? ORDER BY created_at")
-      .all(me.club_id);
+    const bookFilter = url.searchParams.get("book");
+    const rows = bookFilter
+      ? db.prepare("SELECT id FROM thread WHERE club_id = ? AND book_id = ? ORDER BY created_at").all(me.club_id, bookFilter)
+      : db.prepare("SELECT id FROM thread WHERE club_id = ? ORDER BY created_at").all(me.club_id);
     return send(res, 200, { threads: rows.map((r) => threadFor(r.id, me)) });
   }
 
@@ -673,35 +753,282 @@ async function route(req, res, url) {
     });
   }
 
+  // --- the owner changes the group ----------------------------------
+  const clubPatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)$/);
+  if (req.method === "PATCH" && clubPatch) {
+    const me = member(req);
+    if (!me || me.club_id !== clubPatch[1]) return fail(res, 401, "member token required");
+    if (me.role !== "owner") return fail(res, 403, "only the host can change the group");
+
+    const body = await readJSON(req);
+    if (body.name !== undefined) {
+      const name = String(body.name).trim();
+      if (!name) return fail(res, 400, "name is required");
+      if (name.length > 60) return fail(res, 400, "that name is too long");
+      db.prepare("UPDATE club SET name = ? WHERE id = ?").run(name, me.club_id);
+    }
+    const count = (v, max) => Math.min(Math.max(Math.trunc(Number(v)), 0), max);
+    if (body.booksAtOnce !== undefined) {
+      db.prepare("UPDATE club SET books_at_once = ? WHERE id = ?").run(count(body.booksAtOnce, 20), me.club_id);
+    }
+    if (body.suggestDays !== undefined) {
+      db.prepare("UPDATE club SET suggest_days = ? WHERE id = ?").run(count(body.suggestDays, 365), me.club_id);
+    }
+    if (body.showSuggester !== undefined) {
+      db.prepare("UPDATE club SET show_suggester = ? WHERE id = ?").run(body.showSuggester ? 1 : 0, me.club_id);
+    }
+    if (body.color !== undefined) {
+      db.prepare("UPDATE club SET color = ? WHERE id = ?").run(count(body.color, 15), me.club_id);
+    }
+    return send(res, 200, groupFor(me));
+  }
+
+  // --- the owner ends the group --------------------------------------
+  //
+  // Everything goes with it: members, books, threads, invites. Every
+  // member's token stops working at once, and their apps say so.
+  if (req.method === "DELETE" && clubPatch) {
+    const me = member(req);
+    if (!me || me.club_id !== clubPatch[1]) return fail(res, 401, "member token required");
+    if (me.role !== "owner") return fail(res, 403, "only the host can disband the group");
+    db.prepare("DELETE FROM club WHERE id = ?").run(me.club_id);
+    return send(res, 200, { disbanded: true });
+  }
+
+  // --- a member changes how they appear ------------------------------
+  if (req.method === "PATCH" && leaveMatch) {
+    const me = member(req);
+    if (!me || me.club_id !== leaveMatch[1]) return fail(res, 401, "member token required");
+    const body = await readJSON(req);
+    if (body.displayName !== undefined) {
+      const name = String(body.displayName).trim();
+      if (!name) return fail(res, 400, "displayName is required");
+      if (name.length > 40) return fail(res, 400, "displayName is too long");
+      // A limit, so a name cannot be used to impersonate people one
+      // afternoon at a time. Unchanged names cost nothing.
+      if (name !== me.display_name) {
+        const left = db.prepare("SELECT renames_left AS n FROM member WHERE id = ?").get(me.id).n;
+        if (left < 1) return fail(res, 409, "no name changes left in this group");
+        db.prepare("UPDATE member SET display_name = ?, renames_left = renames_left - 1 WHERE id = ?").run(name, me.id);
+      }
+    }
+    if (body.autoJoin !== undefined) {
+      db.prepare("UPDATE member SET auto_join = ? WHERE id = ?").run(body.autoJoin ? 1 : 0, me.id);
+    }
+    return send(res, 200, groupFor(member(req)));
+  }
+
+  // --- suggesting a book ---------------------------------------------
+  const booksMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/books$/);
+  if (req.method === "POST" && booksMatch) {
+    const me = member(req);
+    if (!me || me.club_id !== booksMatch[1]) return fail(res, 401, "member token required");
+    const body = await readJSON(req);
+    const sourceRef = String(body.sourceRef ?? "").trim();
+    if (!validRef(sourceRef)) return fail(res, 400, "sourceRef must look like plugin:path");
+
+    sweep(me.club_id);
+    const club = db.prepare("SELECT books_at_once FROM club WHERE id = ?").get(me.club_id);
+    const open = db.prepare("SELECT source_ref FROM book WHERE club_id = ? AND status = 'open'").all(me.club_id);
+    if (open.some((b) => b.source_ref === sourceRef)) return fail(res, 409, "the group already has that book");
+    if (club.books_at_once > 0 && open.length >= club.books_at_once) {
+      return fail(res, 409, `the group reads ${club.books_at_once} at once; finish one first`);
+    }
+
+    const bookID = addBook(me.club_id, me.id, {
+      sourceRef, title: body.title, author: body.author, coverURL: body.coverURL,
+    });
+    return send(res, 201, { book: bookFor(bookRow(bookID), me), group: groupFor(me) });
+  }
+
+  // --- joining, leaving and reading a book -----------------------------
+  const readersMatch = path.match(/^\/books\/([A-Za-z0-9_-]+)\/readers$/);
+  if (readersMatch && (req.method === "POST" || req.method === "DELETE")) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+    const book = bookRow(readersMatch[1]);
+    if (!book || book.club_id !== me.club_id) return fail(res, 404, "no such book");
+    if (req.method === "POST") {
+      db.prepare("INSERT OR IGNORE INTO reader (book_id, member_id, joined_at) VALUES (?, ?, ?)").run(book.id, me.id, now());
+      settleExpiry(book.id);
+    } else {
+      db.prepare("DELETE FROM reader WHERE book_id = ? AND member_id = ?").run(book.id, me.id);
+    }
+    return send(res, 200, { book: bookFor(bookRow(book.id), me) });
+  }
+
+  const progressMatch = path.match(/^\/books\/([A-Za-z0-9_-]+)\/progress$/);
+  if (req.method === "PUT" && progressMatch) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+    const book = bookRow(progressMatch[1]);
+    if (!book || book.club_id !== me.club_id) return fail(res, 404, "no such book");
+    const body = await readJSON(req);
+    const progress = Math.min(Math.max(Number(body.progress) || 0, 0), 1);
+    const changed = db.prepare("UPDATE reader SET progress = ? WHERE book_id = ? AND member_id = ?")
+      .run(progress, book.id, me.id).changes;
+    if (!changed) return fail(res, 409, "join the book first");
+    return send(res, 200, { progress });
+  }
+
+  // --- the host finishes or removes a book -----------------------------
+  const bookMatch = path.match(/^\/books\/([A-Za-z0-9_-]+)$/);
+  if (bookMatch && (req.method === "PATCH" || req.method === "DELETE")) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+    const book = bookRow(bookMatch[1]);
+    if (!book || book.club_id !== me.club_id) return fail(res, 404, "no such book");
+    if (me.role !== "owner") return fail(res, 403, "only the host can do that");
+    if (req.method === "DELETE") {
+      db.prepare("DELETE FROM book WHERE id = ?").run(book.id);
+      db.prepare("DELETE FROM thread WHERE book_id = ?").run(book.id);
+      return send(res, 200, { removed: true });
+    }
+    const body = await readJSON(req);
+    if (body.status === "finished") {
+      db.prepare("UPDATE book SET status = 'finished', finished_at = ?, expires_at = NULL WHERE id = ?").run(now(), book.id);
+    } else if (body.status === "open") {
+      db.prepare("UPDATE book SET status = 'open', finished_at = NULL WHERE id = ?").run(book.id);
+    } else {
+      return fail(res, 400, "status must be finished or open");
+    }
+    return send(res, 200, { book: bookFor(bookRow(book.id), me) });
+  }
+
   // --- the club's roster -------------------------------------------
   const clubMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)$/);
   if (req.method === "GET" && clubMatch) {
     const me = member(req);
     if (!me || me.club_id !== clubMatch[1]) return fail(res, 401, "member token required");
-    const club = db
-      .prepare("SELECT id, name, source_ref FROM club WHERE id = ?")
-      .get(me.club_id);
-    const members = db
-      .prepare("SELECT id, display_name, role, joined_at FROM member WHERE club_id = ? ORDER BY joined_at")
-      .all(me.club_id);
-    return send(res, 200, {
-      club: { id: club.id, name: club.name, sourceRef: club.source_ref },
-      // The id is in here so the owner has something to remove a member
-      // *by*. It is scoped to this club and means nothing outside it:
-      // somebody in two clubs is two rows with two ids and nothing
-      // joining them, which is the whole privacy model and is why there
-      // is still no account table above this.
-      members: members.map((m) => ({
-        id: m.id,
-        displayName: m.display_name,
-        role: m.role,
-        joinedAt: m.joined_at,
-        isYou: m.id === me.id,
-      })),
-    });
+    return send(res, 200, groupFor(me));
   }
 
   return fail(res, 404, "no such endpoint");
+}
+
+// ------------------------------------------------------------ groups
+
+const validRef = (ref) => /^[^\s:]+:\S+$/.test(ref);
+
+/// A new book on the group's shelf, with whoever suggested it as its
+/// first reader, and anyone who asked to read along automatically.
+function addBook(clubID, memberID, { sourceRef, title, author, coverURL }) {
+  const club = db.prepare("SELECT suggest_days FROM club WHERE id = ?").get(clubID);
+  const bookID = id();
+  const at = now();
+  db.prepare(
+    `INSERT INTO book (id, club_id, source_ref, title, author, cover_url, suggested_by, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    bookID, clubID, sourceRef,
+    String(title ?? "").trim().slice(0, 200), String(author ?? "").trim().slice(0, 200),
+    coverURL ? String(coverURL).slice(0, 2000) : null,
+    memberID, at, club.suggest_days > 0 ? at + club.suggest_days * 86_400_000 : null
+  );
+  db.prepare("INSERT INTO reader (book_id, member_id, joined_at) VALUES (?, ?, ?)").run(bookID, memberID, at);
+  db.prepare(
+    "INSERT OR IGNORE INTO reader (book_id, member_id, joined_at) SELECT ?, id, ? FROM member WHERE club_id = ? AND auto_join = 1"
+  ).run(bookID, at, clubID);
+  settleExpiry(bookID);
+  return bookID;
+}
+
+const bookRow = (bookID) => db.prepare("SELECT * FROM book WHERE id = ?").get(bookID);
+
+/// A suggestion stops expiring once a second person reads it.
+function settleExpiry(bookID) {
+  const n = db.prepare("SELECT COUNT(*) AS n FROM reader WHERE book_id = ?").get(bookID).n;
+  if (n >= 2) db.prepare("UPDATE book SET expires_at = NULL WHERE id = ?").run(bookID);
+}
+
+/// Clears suggestions nobody joined in time.
+function sweep(clubID) {
+  db.prepare(
+    `DELETE FROM book WHERE club_id = ? AND status = 'open' AND expires_at IS NOT NULL AND expires_at < ?
+     AND (SELECT COUNT(*) FROM reader WHERE book_id = book.id) < 2`
+  ).run(clubID, now());
+}
+
+function bookFor(b, me) {
+  const club = db.prepare("SELECT show_suggester FROM club WHERE id = ?").get(b.club_id);
+  const readers = db
+    .prepare(
+      `SELECT r.member_id, r.progress, m.display_name FROM reader r JOIN member m ON m.id = r.member_id
+       WHERE r.book_id = ? ORDER BY r.joined_at`
+    )
+    .all(b.id);
+  const comments = db
+    .prepare("SELECT COUNT(*) AS n FROM comment WHERE thread_id IN (SELECT id FROM thread WHERE book_id = ?)")
+    .get(b.id).n;
+  const suggester = b.suggested_by
+    ? db.prepare("SELECT display_name FROM member WHERE id = ?").get(b.suggested_by)?.display_name
+    : null;
+  return {
+    id: b.id,
+    sourceRef: b.source_ref,
+    title: b.title,
+    author: b.author,
+    coverURL: b.cover_url ?? null,
+    status: b.status,
+    createdAt: b.created_at,
+    finishedAt: b.finished_at ?? null,
+    expiresAt: b.expires_at ?? null,
+    // Off means anonymous to everyone but the person who suggested it.
+    suggestedBy: club.show_suggester || b.suggested_by === me.id ? suggester ?? null : null,
+    suggestedByYou: b.suggested_by === me.id,
+    comments,
+    readers: readers.map((r) => ({
+      memberId: r.member_id,
+      displayName: r.display_name,
+      progress: r.progress,
+      isYou: r.member_id === me.id,
+    })),
+  };
+}
+
+/// Everything the group screen draws, in one request.
+function groupFor(me) {
+  sweep(me.club_id);
+  const club = db.prepare("SELECT * FROM club WHERE id = ?").get(me.club_id);
+  const self = db.prepare("SELECT display_name, role, renames_left, auto_join FROM member WHERE id = ?").get(me.id);
+  const members = db
+    .prepare("SELECT id, display_name, role, joined_at FROM member WHERE club_id = ? ORDER BY joined_at")
+    .all(me.club_id);
+  const books = db
+    .prepare("SELECT * FROM book WHERE club_id = ? ORDER BY COALESCE(finished_at, created_at) DESC")
+    .all(me.club_id)
+    .map((b) => bookFor(b, me));
+  return {
+    club: {
+      id: club.id,
+      name: club.name,
+      sourceRef: club.source_ref,
+      color: club.color,
+      booksAtOnce: club.books_at_once,
+      suggestDays: club.suggest_days,
+      showSuggester: Boolean(club.show_suggester),
+    },
+    you: {
+      id: me.id,
+      displayName: self.display_name,
+      role: self.role,
+      renamesLeft: self.renames_left,
+      autoJoin: Boolean(self.auto_join),
+    },
+    // The id is in here so the owner has something to remove a member
+    // *by*. It is scoped to this club and means nothing outside it:
+    // somebody in two clubs is two rows with two ids and nothing
+    // joining them, which is the whole privacy model.
+    members: members.map((m) => ({
+      id: m.id,
+      displayName: m.display_name,
+      role: m.role,
+      joinedAt: m.joined_at,
+      isYou: m.id === me.id,
+    })),
+    books: books.filter((b) => b.status === "open"),
+    finished: books.filter((b) => b.status === "finished"),
+  };
 }
 
 /// One thread with its comments, as the app wants it.

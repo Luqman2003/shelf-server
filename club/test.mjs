@@ -396,6 +396,90 @@ const main = async () => {
       .filter((n) => /^club-\d{8}-\d{6}\.db$/.test(n));
     check("a backup is taken at startup", backups.length === 1, JSON.stringify(backups));
 
+    {
+    // --- groups with many books ------------------------------------
+    const g = await call(base, "POST", "/clubs", { auth: basic, body: { name: "Lantern Night", displayName: "Host" } });
+    check("a group can start with no book", g.status === 201, `got ${g.status}`);
+    const gid = g.body.club.id;
+    const host = g.body.token;
+    const gInvite = await call(base, "POST", `/clubs/${gid}/invites`, { token: host, body: { uses: 3 } });
+    const sam = (await call(base, "POST", "/join", { body: { code: gInvite.body.code, displayName: "Sam" } })).body.token;
+    const ana = (await call(base, "POST", "/join", { body: { code: gInvite.body.code, displayName: "Ana" } })).body.token;
+
+    const emptyGroup = await call(base, "GET", `/clubs/${gid}`, { token: sam });
+    check("an empty group has no books", emptyGroup.body.books.length === 0 && emptyGroup.body.finished.length === 0);
+    check("the group says who you are", emptyGroup.body.you.displayName === "Sam" && emptyGroup.body.you.role === "member");
+
+    const sug = await call(base, "POST", `/clubs/${gid}/books`, {
+      token: sam, body: { sourceRef: "lnreader:harbor-lights", title: "Harbor Lights", author: "Aiko Mori" },
+    });
+    check("a member can suggest a book", sug.status === 201, `got ${sug.status}`);
+    const bid = sug.body.book.id;
+    check("a suggestion counts its suggester as a reader", sug.body.book.readers.length === 1 && sug.body.book.readers[0].isYou);
+    check("a lone suggestion expires", sug.body.book.expiresAt > Date.now());
+    check("the group shows who suggested", sug.body.book.suggestedBy === "Sam");
+
+    const dupe = await call(base, "POST", `/clubs/${gid}/books`, { token: ana, body: { sourceRef: "lnreader:harbor-lights" } });
+    check("the same book twice is refused", dupe.status === 409);
+
+    const joinBook = await call(base, "POST", `/books/${bid}/readers`, { token: ana });
+    check("joining a book adds a reader", joinBook.body.book.readers.length === 2);
+    check("a second reader stops the clock", joinBook.body.book.expiresAt === null);
+
+    const prog = await call(base, "PUT", `/books/${bid}/progress`, { token: ana, body: { progress: 0.42 } });
+    check("progress is kept", prog.status === 200 && prog.body.progress === 0.42);
+    const hostProg = await call(base, "PUT", `/books/${bid}/progress`, { token: host, body: { progress: 0.5 } });
+    check("progress needs you to be reading", hostProg.status === 409);
+
+    await call(base, "POST", `/clubs/${gid}/books`, { token: ana, body: { sourceRef: "lnreader:iron-garden" } });
+    const third = await call(base, "POST", `/clubs/${gid}/books`, { token: ana, body: { sourceRef: "lnreader:dracula" } });
+    check("books at once is a limit", third.status === 409, `got ${third.status}`);
+
+    const anon = await call(base, "PATCH", `/clubs/${gid}`, { token: host, body: { showSuggester: false, booksAtOnce: 3, name: "Lantern Nights" } });
+    check("the host can change the group", anon.status === 200 && anon.body.club.name === "Lantern Nights" && anon.body.club.booksAtOnce === 3);
+    const anonView = await call(base, "GET", `/clubs/${gid}`, { token: host });
+    check("suggestions can be anonymous", anonView.body.books.every((b) => b.suggestedBy === null));
+    const notHost = await call(base, "PATCH", `/clubs/${gid}`, { token: sam, body: { name: "Mine now" } });
+    check("only the host changes the group", notHost.status === 403);
+
+    const fin = await call(base, "PATCH", `/books/${bid}`, { token: host, body: { status: "finished" } });
+    check("the host can finish a book", fin.status === 200 && fin.body.book.status === "finished");
+    const afterFin = await call(base, "GET", `/clubs/${gid}`, { token: sam });
+    check("a finished book moves to finished", afterFin.body.finished.some((b) => b.id === bid) && !afterFin.body.books.some((b) => b.id === bid));
+    const samFin = await call(base, "PATCH", `/books/${bid}`, { token: sam, body: { status: "open" } });
+    check("only the host finishes books", samFin.status === 403);
+
+    const thread = await call(base, "POST", `/clubs/${gid}/threads`, {
+      token: sam, body: { bookId: bid, body: "The lighthouse!", anchor: { exact: "the lighthouse" } },
+    });
+    check("a thread can name its book", thread.status === 201);
+    const byBook = await call(base, "GET", `/clubs/${gid}/threads?book=${bid}`, { token: sam });
+    check("threads can be read per book", byBook.body.threads.length === 1);
+    const counted = await call(base, "GET", `/clubs/${gid}`, { token: sam });
+    check("a book counts its comments", counted.body.finished.find((b) => b.id === bid).comments === 1);
+
+    const r1 = await call(base, "PATCH", `/clubs/${gid}/membership`, { token: sam, body: { displayName: "Samwise" } });
+    check("a member can rename themselves", r1.status === 200 && r1.body.you.displayName === "Samwise" && r1.body.you.renamesLeft === 2);
+    await call(base, "PATCH", `/clubs/${gid}/membership`, { token: sam, body: { displayName: "Sam 2" } });
+    await call(base, "PATCH", `/clubs/${gid}/membership`, { token: sam, body: { displayName: "Sam 3" } });
+    const r4 = await call(base, "PATCH", `/clubs/${gid}/membership`, { token: sam, body: { displayName: "Sam 4" } });
+    check("renames run out", r4.status === 409);
+
+    await call(base, "PATCH", `/clubs/${gid}/membership`, { token: ana, body: { autoJoin: true } });
+    const auto = await call(base, "POST", `/clubs/${gid}/books`, { token: host, body: { sourceRef: "lnreader:emma" } });
+    check("reading along automatically joins new books", auto.body.book.readers.some((r) => r.displayName === "Ana"));
+
+    const rmBook = await call(base, "DELETE", `/books/${auto.body.book.id}`, { token: host });
+    check("the host can remove a book", rmBook.status === 200);
+
+    const samDisband = await call(base, "DELETE", `/clubs/${gid}`, { token: sam });
+    check("only the host disbands", samDisband.status === 403);
+    const disband = await call(base, "DELETE", `/clubs/${gid}`, { token: host });
+    check("the host can disband", disband.status === 200);
+    const gone = await call(base, "GET", `/clubs/${gid}`, { token: sam });
+    check("a disbanded group lets nobody in", gone.status === 401);
+    }
+
     // --- rate limiting ---------------------------------------------
     let limited = false;
     for (let i = 0; i < 15; i++) {
