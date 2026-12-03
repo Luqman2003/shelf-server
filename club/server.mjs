@@ -26,16 +26,21 @@ import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { dirname } from "node:path";
 
 import { startBackups } from "./backup.mjs";
+import { createAccounts, catalogPathAllowed, basicCredentials } from "./accounts.mjs";
 
 const PORT = Number(process.env.CLUB_PORT || 3002);
+// The login check Caddy asks before proxying anything. A port of its
+// own, never routed to from outside: its answer carries the admin
+// credential, and /club/* is open to anyone with an invite.
+const AUTH_PORT = Number(process.env.AUTH_PORT || 3005);
 const HOST = process.env.CLUB_HOST || "127.0.0.1";
 const DB_PATH = process.env.CLUB_DB || `${process.env.DATA_DIR || "/data"}/club.db`;
 // The pairing page, and the origin it tells the phone to use.
 const WEB_DIR = process.env.WEB_DIR || "/web";
 const BASE_URL = (process.env.BASE_URL || "").replace(/\/+$/, "");
 
-// The host's own credential, the same one that fronts the catalog. It
-// authorises creating a club and nothing else; members never see it.
+// The admin's credential, the same one the catalog and fetchers know.
+// Always an account here, and the only one that can manage the others.
 const ADMIN_USER = process.env.ADMIN_USERNAME || "shelf";
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
 
@@ -64,7 +69,9 @@ db.exec(`
   -- two rows with no link between them: the display name they chose
   -- here is the only thing this server knows about them, and nothing
   -- assembles an identity across clubs. That is the whole privacy
-  -- model, and it only holds if there is no account table above this.
+  -- model. There IS an account table now (accounts.mjs), for signing
+  -- in to this server, and it is deliberately not referenced from here:
+  -- the model holds only while no member row points at an account.
   CREATE TABLE IF NOT EXISTS member (
     id           TEXT PRIMARY KEY,
     club_id      TEXT NOT NULL REFERENCES club(id) ON DELETE CASCADE,
@@ -124,6 +131,8 @@ if (!db.prepare("PRAGMA table_info(comment)").all().some((c) => c.name === "edit
   db.exec("ALTER TABLE comment ADD COLUMN edited_at INTEGER");
 }
 
+const accounts = createAccounts(db, { adminUser: ADMIN_USER, adminPassword: ADMIN_PASSWORD });
+
 // -------------------------------------------------------------- bits
 
 const now = () => Date.now();
@@ -180,13 +189,22 @@ async function readJSON(req, limit = 64 * 1024) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-/// The host, by the credential that already fronts the catalog.
-function isHost(req) {
-  if (!ADMIN_PASSWORD) return false;
-  const header = req.headers.authorization || "";
-  if (!header.startsWith("Basic ")) return false;
-  const [user, ...rest] = Buffer.from(header.slice(6), "base64").toString("utf8").split(":");
-  return sameSecret(user, ADMIN_USER) && sameSecret(rest.join(":"), ADMIN_PASSWORD);
+/// Who is signed in to this server, from a Basic header: the admin, or
+/// one of the accounts the admin made. Null for anyone else.
+function signedIn(req) {
+  return accounts.login(req).account ?? null;
+}
+
+/// Refuses a request that is not signed in, the way a browser expects,
+/// so the pairing page prompts for a login rather than showing an error.
+function challenge(res, req) {
+  const throttled = accounts.login(req).throttled;
+  res.writeHead(throttled ? 429 : 401, {
+    "www-authenticate": 'Basic realm="Shelf", charset="UTF-8"',
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  });
+  res.end(JSON.stringify({ error: throttled ? "too many wrong passwords; wait a few minutes" : "sign in to this server" }));
 }
 
 /// The member a bearer token belongs to, or null.
@@ -227,7 +245,7 @@ function escapeHTML(value) {
     .replace(/"/g, "&quot;");
 }
 
-async function servePairing(req, res, path) {
+async function servePairing(req, res, path, account) {
   const file = path === "/setup" ? "setup.html" : "qrcode.js";
   let body;
   try {
@@ -240,10 +258,13 @@ async function servePairing(req, res, path) {
     // Falls back to the Host header so this is still right on a LAN
     // address, where BASE_URL is often left blank.
     const origin = BASE_URL || `http://${req.headers.host || "localhost:3000"}`;
+    // Your own login, which you just typed to get here — never the
+    // admin's, unless you are the admin.
+    const own = basicCredentials(req.headers.authorization || "");
     body = body
       .replaceAll("__SHELF_URL__", escapeHTML(origin))
-      .replaceAll("__SHELF_USER__", escapeHTML(ADMIN_USER))
-      .replaceAll("__SHELF_PASS__", escapeHTML(ADMIN_PASSWORD));
+      .replaceAll("__SHELF_USER__", escapeHTML(account.name))
+      .replaceAll("__SHELF_PASS__", escapeHTML(own?.password ?? ""));
   }
 
   res.writeHead(200, {
@@ -265,29 +286,74 @@ async function route(req, res, url) {
 
   // --- pairing ------------------------------------------------------
   //
-  // This page shows the host password, so it sits behind the host
-  // credential. Everything else on the tailnet is already reachable by
-  // anyone on it; the password is the one thing that should not be.
+  // This page shows a password — yours, the one you signed in with —
+  // so it sits behind a login. Each person who opens it pairs their
+  // phone as themselves.
   //
   // It lives here rather than with a fetcher because pairing a phone
   // to this server is a property of the server, not of whatever
   // happens to be filling its shelves. The QR is drawn in the browser,
   // so this adds no dependency.
   if (req.method === "GET" && (path === "/setup" || path === "/setup/qrcode.js")) {
-    if (!isHost(req)) {
-      res.writeHead(401, {
-        "www-authenticate": 'Basic realm="Shelf", charset="UTF-8"',
-        "content-type": "text/plain; charset=utf-8",
-        "cache-control": "no-store",
-      });
-      return res.end("host credentials required\n");
-    }
-    return servePairing(req, res, path);
+    const account = signedIn(req);
+    if (!account) return challenge(res, req);
+    return servePairing(req, res, path, account);
   }
 
-  // --- the host creates a club -------------------------------------
+  // --- accounts -----------------------------------------------------
+  //
+  // Who you are signed in as, for anyone; the list and the changes to
+  // it, for the admin only. A password is returned exactly once, when
+  // it is made, and never stored in a form that can be read back.
+  if (path === "/accounts/me" && req.method === "GET") {
+    const account = signedIn(req);
+    if (!account) return challenge(res, req);
+    return send(res, 200, { name: account.name, role: account.role, builtin: account.builtin });
+  }
+
+  if (path === "/accounts" || path.startsWith("/accounts/")) {
+    const account = signedIn(req);
+    if (!account) return challenge(res, req);
+    if (account.role !== "admin") return fail(res, 403, "only an admin can manage accounts");
+
+    if (path === "/accounts" && req.method === "GET") {
+      return send(res, 200, { accounts: accounts.list() });
+    }
+
+    if (path === "/accounts" && req.method === "POST") {
+      const body = await readJSON(req);
+      const made = accounts.create(body.name, body.role ?? "user");
+      if (made.error) return fail(res, made.status ?? 400, made.error);
+      return send(res, 201, made);
+    }
+
+    const passwordMatch = path.match(/^\/accounts\/([a-z0-9._-]+)\/password$/);
+    if (passwordMatch && req.method === "POST") {
+      if (passwordMatch[1] === ADMIN_USER) {
+        return fail(res, 400, "the admin password lives in the server's .env");
+      }
+      const reset = accounts.resetPassword(passwordMatch[1]);
+      if (reset.error) return fail(res, reset.status ?? 400, reset.error);
+      return send(res, 200, reset);
+    }
+
+    const nameMatch = path.match(/^\/accounts\/([a-z0-9._-]+)$/);
+    if (nameMatch && req.method === "DELETE") {
+      if (nameMatch[1] === ADMIN_USER) return fail(res, 400, "the admin account cannot be removed");
+      if (!accounts.remove(nameMatch[1])) return fail(res, 404, "no such account");
+      return send(res, 200, { ok: true });
+    }
+
+    return fail(res, 404, "not found");
+  }
+
+  // --- someone with a login here creates a club ---------------------
+  //
+  // Any account, not only the admin: a club costs this server a few
+  // rows, and everyone who can sign in here can already make it fetch
+  // whole series. People from elsewhere still join by invite.
   if (req.method === "POST" && path === "/clubs") {
-    if (!isHost(req)) return fail(res, 401, "host credentials required");
+    if (!signedIn(req)) return fail(res, 401, "sign in to this server to start a group");
 
     const body = await readJSON(req);
     const name = String(body.name ?? "").trim();
@@ -665,10 +731,55 @@ const server = createServer((req, res) => {
 // they are online — that is unavoidable, since they connect to it — but
 // this service does not write it down. Caddy in front of it does log,
 // which is worth turning off for this route if you mean it.
+// --- the login check, for Caddy ----------------------------------------
+//
+// Asked before anything is proxied to the catalog or a fetcher. On yes
+// it hands back the admin credential, which Caddy puts on the request
+// in place of the person's own: the upstreams only know that one.
+//
+// `scope=catalog` also limits what someone other than the admin can
+// reach of OPDShelf — the feed and what it links to, not its admin
+// pages, which would otherwise act with the admin's rights.
+const authServer = createServer((req, res) => {
+  const url = new URL(req.url, "http://localhost");
+  if (url.pathname === "/healthz") return send(res, 200, { ok: true });
+  if (url.pathname !== "/auth") return fail(res, 404, "not found");
+
+  const { account, throttled } = accounts.login(req);
+  if (!account) {
+    res.writeHead(throttled ? 429 : 401, {
+      "www-authenticate": 'Basic realm="Shelf", charset="UTF-8"',
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    return res.end(throttled ? "too many wrong passwords; wait a few minutes\n" : "sign in to this server\n");
+  }
+
+  const scope = url.searchParams.get("scope") || "catalog";
+  if (scope === "catalog" && account.role !== "admin") {
+    if (!catalogPathAllowed(req.headers["x-forwarded-uri"])) {
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+      return res.end("only the admin can use that\n");
+    }
+  }
+
+  const upstream = accounts.upstreamHeader();
+  res.writeHead(200, {
+    ...(upstream ? { "x-shelf-upstream": upstream } : {}),
+    "x-shelf-user": account.name,
+    "cache-control": "no-store",
+  });
+  res.end();
+});
+
+authServer.listen(AUTH_PORT, HOST, () => {
+  console.log(`login check on http://${HOST}:${AUTH_PORT}/auth`);
+});
+
 server.listen(PORT, HOST, () => {
   console.log(`club service on http://${HOST}:${PORT}`);
   console.log(`  db: ${DB_PATH}`);
-  console.log(`  host credential: ${ADMIN_PASSWORD ? "set" : "MISSING — club creation disabled"}`);
+  console.log(`  admin credential: ${ADMIN_PASSWORD ? "set" : "MISSING — nobody can sign in or manage accounts"}`);
 
   // After the listen, so a slow first snapshot cannot delay the port
   // coming up and fail the health check.

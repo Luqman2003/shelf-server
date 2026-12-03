@@ -30,9 +30,10 @@ function check(label, ok, detail = "") {
 }
 
 const basic = "Basic " + Buffer.from(`${ADMIN.user}:${ADMIN.pass}`).toString("base64");
+const basicFor = (user, pass) => "Basic " + Buffer.from(`${user}:${pass}`).toString("base64");
 
-async function call(base, method, path, { token, body, auth } = {}) {
-  const headers = { "content-type": "application/json" };
+async function call(base, method, path, { token, body, auth, headers: extra } = {}) {
+  const headers = { "content-type": "application/json", ...(extra ?? {}) };
   if (auth) headers.authorization = auth;
   if (token) headers.authorization = `Bearer ${token}`;
   const res = await fetch(base + path, {
@@ -52,11 +53,14 @@ const main = async () => {
   const dir = await mkdtemp(join(tmpdir(), "shelf-club-"));
   const port = 3100 + Math.floor(Math.random() * 500);
   const base = `http://127.0.0.1:${port}`;
+  const authPort = port + 1000;
+  const authBase = `http://127.0.0.1:${authPort}`;
 
   const child = spawn(process.execPath, [join(HERE, "server.mjs")], {
     env: {
       ...process.env,
       CLUB_PORT: String(port),
+      AUTH_PORT: String(authPort),
       CLUB_HOST: "127.0.0.1",
       CLUB_DB: join(dir, "club.db"),
       ADMIN_USERNAME: ADMIN.user,
@@ -90,7 +94,7 @@ const main = async () => {
     const noAuth = await call(base, "POST", "/clubs", {
       body: { name: "x", sourceRef: "a:b" },
     });
-    check("club creation needs the host credential", noAuth.status === 401, `got ${noAuth.status}`);
+    check("club creation needs a login", noAuth.status === 401, `got ${noAuth.status}`);
 
     const badRef = await call(base, "POST", "/clubs", {
       auth: basic,
@@ -404,6 +408,138 @@ const main = async () => {
       }
     }
     check("guessing invites gets rate limited", limited);
+
+    // --- accounts ---------------------------------------------------
+    const meAdmin = await call(base, "GET", "/accounts/me", { auth: basic });
+    check("the admin is signed in as admin",
+      meAdmin.status === 200 && meAdmin.body.role === "admin" && meAdmin.body.name === ADMIN.user,
+      JSON.stringify(meAdmin.body));
+
+    const anon = await call(base, "GET", "/accounts", {});
+    check("listing accounts needs a login", anon.status === 401, `got ${anon.status}`);
+
+    const account = await call(base, "POST", "/accounts", { auth: basic, body: { name: "Brother" } });
+    check("the admin can make an account", account.status === 201, `got ${account.status}`);
+    check("its name is lowercased", account.body.account?.name === "brother", JSON.stringify(account.body));
+    check("its password comes back once", typeof account.body.password === "string" && account.body.password.length >= 16);
+    const brother = basicFor("brother", account.body.password);
+
+    const dupe = await call(base, "POST", "/accounts", { auth: basic, body: { name: "brother" } });
+    check("a name can only be taken once", dupe.status === 409, `got ${dupe.status}`);
+
+    const badName = await call(base, "POST", "/accounts", { auth: basic, body: { name: "no spaces please" } });
+    check("a bad name is refused", badName.status === 400, `got ${badName.status}`);
+
+    const adminName = await call(base, "POST", "/accounts", { auth: basic, body: { name: ADMIN.user } });
+    check("the admin's name cannot be taken", adminName.status === 400, `got ${adminName.status}`);
+
+    const meBrother = await call(base, "GET", "/accounts/me", { auth: brother });
+    check("the new account can sign in", meBrother.status === 200 && meBrother.body.role === "user",
+      JSON.stringify(meBrother.body));
+
+    const brotherLists = await call(base, "GET", "/accounts", { auth: brother });
+    check("an account cannot see the others", brotherLists.status === 403, `got ${brotherLists.status}`);
+
+    const brotherMakes = await call(base, "POST", "/accounts", { auth: brother, body: { name: "sneaky" } });
+    check("an account cannot make accounts", brotherMakes.status === 403, `got ${brotherMakes.status}`);
+
+    const acct_listed = await call(base, "GET", "/accounts", { auth: basic });
+    check("the list has the admin and the account",
+      acct_listed.body.accounts?.map((a) => a.name).join(",") === `${ADMIN.user},brother`,
+      JSON.stringify(acct_listed.body));
+    check("no password or hash is acct_listed", !JSON.stringify(acct_listed.body).match(/pass|scrypt/i));
+
+    const brotherClub = await call(base, "POST", "/clubs", {
+      auth: brother,
+      body: { name: "Brother's Club", sourceRef: "cotereader:/novel/cote", displayName: "Bro" },
+    });
+    check("any account can start a group", brotherClub.status === 201, `got ${brotherClub.status}`);
+
+    // --- the login check Caddy asks ---------------------------------
+    const authAnon = await fetch(`${authBase}/auth?scope=catalog`);
+    check("the login check refuses no credential", authAnon.status === 401, `got ${authAnon.status}`);
+    check("and asks the browser to sign in", (authAnon.headers.get("www-authenticate") || "").startsWith("Basic"));
+
+    const authFeed = await fetch(`${authBase}/auth?scope=catalog`, {
+      headers: { authorization: brother, "x-forwarded-uri": "/opds/books?page=2" },
+    });
+    check("an account may read the catalog", authFeed.status === 200, `got ${authFeed.status}`);
+    check("and is passed upstream as the admin", authFeed.headers.get("x-shelf-upstream") === basic);
+
+    for (const path of ["/page/x/1?n=3", "/download/a.cbz", "/cover/a", "/thumb/a", "/"]) {
+      const r = await fetch(`${authBase}/auth?scope=catalog`, {
+        headers: { authorization: brother, "x-forwarded-uri": path },
+      });
+      check(`an account may fetch ${path}`, r.status === 200, `got ${r.status}`);
+    }
+
+    for (const path of ["/admin", "/admin/settings", "/api/books/delete", "/api/upload/x", "/kosync/users/create"]) {
+      const r = await fetch(`${authBase}/auth?scope=catalog`, {
+        headers: { authorization: brother, "x-forwarded-uri": path },
+      });
+      check(`an account may not reach ${path}`, r.status === 403, `got ${r.status}`);
+    }
+
+    const adminPage = await fetch(`${authBase}/auth?scope=catalog`, {
+      headers: { authorization: basic, "x-forwarded-uri": "/admin/settings" },
+    });
+    check("the admin may reach the catalog's admin pages", adminPage.status === 200, `got ${adminPage.status}`);
+
+    const fetchScope = await fetch(`${authBase}/auth?scope=fetch`, {
+      headers: { authorization: brother, "x-forwarded-uri": "/extensions" },
+    });
+    check("an account may use the fetchers", fetchScope.status === 200, `got ${fetchScope.status}`);
+
+    const authOnMain = await call(base, "GET", "/auth?scope=catalog", { auth: brother });
+    check("the login check is not on the public port", authOnMain.status === 404, `got ${authOnMain.status}`);
+
+    // --- resetting and removing --------------------------------------
+    const reset = await call(base, "POST", "/accounts/brother/password", { auth: basic });
+    check("the admin can reset a password", reset.status === 200 && reset.body.password !== account.body.password);
+    const oldPassword = await call(base, "GET", "/accounts/me", { auth: brother });
+    check("the old password stops working at once", oldPassword.status === 401, `got ${oldPassword.status}`);
+    const fresh = basicFor("brother", reset.body.password);
+    const newPassword = await call(base, "GET", "/accounts/me", { auth: fresh });
+    check("the new one works", newPassword.status === 200, `got ${newPassword.status}`);
+
+    const cannotRemoveAdmin = await call(base, "DELETE", `/accounts/${ADMIN.user}`, { auth: basic });
+    check("the admin account cannot be acct_removed", cannotRemoveAdmin.status === 400, `got ${cannotRemoveAdmin.status}`);
+
+    const acct_removed = await call(base, "DELETE", "/accounts/brother", { auth: basic });
+    check("the admin can remove an account", acct_removed.status === 200, `got ${acct_removed.status}`);
+    const gone = await fetch(`${authBase}/auth?scope=catalog`, {
+      headers: { authorization: fresh, "x-forwarded-uri": "/opds" },
+    });
+    check("a acct_removed account is refused at once", gone.status === 401, `got ${gone.status}`);
+
+    const stillMember = await call(base, "GET", `/clubs/${brotherClub.body.club?.id}`, { token: brotherClub.body.token });
+    check("their group membership is separate and still works", stillMember.status === 200, `got ${stillMember.status}`);
+
+    // --- guessing ----------------------------------------------------
+    const guesser = { "x-forwarded-for": "203.0.113.9" };
+    let lockedOut = false;
+    for (let i = 0; i < 12; i++) {
+      const r = await fetch(`${authBase}/auth?scope=catalog`, {
+        headers: { authorization: basicFor(ADMIN.user, `guess-${i}`), ...guesser },
+      });
+      if (r.status === 429) { lockedOut = true; break; }
+    }
+    check("guessing passwords gets locked out", lockedOut);
+
+    const stale = { "x-forwarded-for": "203.0.113.10" };
+    let staleLocked = false;
+    for (let i = 0; i < 30; i++) {
+      const r = await fetch(`${authBase}/auth?scope=catalog`, {
+        headers: { authorization: basicFor(ADMIN.user, "the-same-old-password"), ...stale },
+      });
+      if (r.status === 429) { staleLocked = true; break; }
+    }
+    check("one stale password retried is not a lockout", !staleLocked);
+
+    const guesserRight = await fetch(`${authBase}/auth?scope=catalog`, {
+      headers: { authorization: basic, "x-forwarded-uri": "/opds", ...guesser },
+    });
+    check("a locked-out address is refused even the right password", guesserRight.status === 429, `got ${guesserRight.status}`);
   } finally {
     child.kill("SIGTERM");
     await rm(dir, { recursive: true, force: true });

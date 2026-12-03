@@ -14,8 +14,33 @@
 # directive, and Caddy's defaults are already unlimited, which is what
 # large EPUB downloads over a slow link need.
 
+# Signing in. Everyone who uses this server has their own login — the
+# admin's from .env, and the accounts the admin makes — but the catalog
+# and the fetchers only know the admin's. So before proxying, Caddy asks
+# the club's login check who this is, and on yes puts the admin
+# credential on the request in place of theirs.
+#
+# The check is on a port of its own (3005), not on the club's public
+# one: its answer carries the admin credential, and /club/* is open to
+# anyone with an invite code.
+#
+# `scope` says what is being reached. `catalog` also keeps everyone but
+# the admin to the feed and what it links to, away from OPDShelf's own
+# admin pages, which would otherwise act with the admin's rights.
+#
+# With the club down nothing here can sign in, so the whole server is
+# down with it. That is the price of one place that decides who you
+# are; it is a small Node process with no dependencies.
+(signed_in) {
+	forward_auth club:3005 {
+		uri /auth?scope={args[0]}
+		copy_headers X-Shelf-Upstream>Authorization
+	}
+}
+
 :80 {
 	handle_path /discover/* {
+		import signed_in fetch
 		reverse_proxy {$DISCOVER_UPSTREAM:discover:3001}
 	}
 
@@ -27,6 +52,7 @@
 	# /follow, /jobs — so one client in the app drives both and manga
 	# arrives on the shelf as ordinary catalog entries.
 	handle_path /manga/* {
+		import signed_in fetch
 		reverse_proxy {$MANGA_UPSTREAM:manga:3002}
 	}
 
@@ -42,19 +68,29 @@
 	# refuses the whole config rather than ignoring it. Every request
 	# here is a member opening a chapter, and a timestamped line per
 	# request is a reading diary kept on someone else's machine.
+	#
+	# No sign-in here: members from other servers have no login on this
+	# one. The club checks its own tokens, and its own logins for the
+	# routes that need one (starting a club, managing accounts).
 	handle_path /club/* {
 		reverse_proxy club:3002
 	}
 
 	# Pairing. `handle`, not `handle_path`, because the club serves this
-	# at /setup and not at the root. It is the club rather than a static
-	# file here on purpose: the page shows the host password, so it goes
-	# behind the same credential as everything else.
+	# at /setup and not at the root. The club signs you in itself, then
+	# shows a code for your own login — so it is not behind the swap.
 	handle /setup* {
 		reverse_proxy club:3002
 	}
 
+	# Open, so the installer can tell the catalog is up without holding
+	# a password, and so can anything else that only wants to know that.
+	handle /healthz {
+		reverse_proxy opdshelf:3000
+	}
+
 	handle {
+		import signed_in catalog
 		reverse_proxy opdshelf:3000
 	}
 }
