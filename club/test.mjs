@@ -515,7 +515,75 @@ const main = async () => {
     const stillMember = await call(base, "GET", `/clubs/${brotherClub.body.club?.id}`, { token: brotherClub.body.token });
     check("their group membership is separate and still works", stillMember.status === 200, `got ${stillMember.status}`);
 
+    // --- asking for a login -------------------------------------------
+    const cousinPassword = "cousin-made-this-up-on-her-phone";
+    const asked = await call(base, "POST", "/access", { body: { name: "Cousin", password: cousinPassword } });
+    check("anyone can ask for a login", asked.status === 202 && /^[0-9a-f]{32}$/.test(asked.body.id ?? ""), `got ${asked.status}`);
+    check("the name is lowercased", asked.body.name === "cousin");
+    check("the answer does not echo the password", !JSON.stringify(asked.body).includes(cousinPassword));
+
+    const cousin = basicFor("cousin", cousinPassword);
+    const notYet = await fetch(`${authBase}/auth?scope=catalog`, { headers: { authorization: cousin, "x-forwarded-uri": "/opds" } });
+    check("asking alone does not sign you in", notYet.status === 401, `got ${notYet.status}`);
+
+    const pending = await call(base, "GET", `/access/${asked.body.id}`);
+    check("the asker can see it is waiting", pending.status === 200 && pending.body.status === "pending", JSON.stringify(pending.body));
+    const unknown = await call(base, "GET", `/access/${"0".repeat(32)}`);
+    check("an unknown request is 404", unknown.status === 404, `got ${unknown.status}`);
+
+    const sameName = await call(base, "POST", "/access", { body: { name: "cousin", password: "another-long-password-here" } });
+    check("a name already asked for is refused", sameName.status === 409, `got ${sameName.status}`);
+    const takenName = await call(base, "POST", "/access", { body: { name: ADMIN.user, password: "another-long-password-here" } });
+    check("the admin's name cannot be asked for", takenName.status === 409, `got ${takenName.status}`);
+    const shortPassword = await call(base, "POST", "/access", { body: { name: "shorty", password: "short" } });
+    check("a short password is refused", shortPassword.status === 400, `got ${shortPassword.status}`);
+
+    const meWaiting = await call(base, "GET", "/accounts/me", { auth: basic });
+    check("the admin is told someone is waiting", meWaiting.body.waiting === 1, JSON.stringify(meWaiting.body));
+
+    const anonWaiting = await call(base, "GET", "/accounts/requests");
+    check("the waiting list needs a login", anonWaiting.status === 401, `got ${anonWaiting.status}`);
+    const waitingList = await call(base, "GET", "/accounts/requests", { auth: basic });
+    check(
+      "the admin sees who is waiting, without passwords",
+      waitingList.body.requests?.length === 1 && waitingList.body.requests[0].name === "cousin"
+        && !("pass_hash" in waitingList.body.requests[0]) && !("password" in waitingList.body.requests[0]),
+      JSON.stringify(waitingList.body),
+    );
+
+    const anonApprove = await call(base, "POST", `/accounts/requests/${asked.body.id}/approve`);
+    check("approving needs the admin", anonApprove.status === 401, `got ${anonApprove.status}`);
+
+    const approved = await call(base, "POST", `/accounts/requests/${asked.body.id}/approve`, { auth: basic });
+    check("the admin can approve", approved.status === 200 && approved.body.account?.name === "cousin", JSON.stringify(approved.body));
+    const nowIn = await fetch(`${authBase}/auth?scope=catalog`, { headers: { authorization: cousin, "x-forwarded-uri": "/opds" } });
+    check("once approved, the password they chose signs them in", nowIn.status === 200, `got ${nowIn.status}`);
+    const seen = await call(base, "GET", `/access/${asked.body.id}`);
+    check("the asker can see it was approved", seen.body.status === "approved", JSON.stringify(seen.body));
+    const twice = await call(base, "POST", `/accounts/requests/${asked.body.id}/approve`, { auth: basic });
+    check("a request is approved once", twice.status === 404, `got ${twice.status}`);
+    const nameNowTaken = await call(base, "POST", "/access", { body: { name: "cousin", password: "another-long-password-here" } });
+    check("an approved name cannot be asked for again", nameNowTaken.status === 409, `got ${nameNowTaken.status}`);
+
+    const stranger = await call(base, "POST", "/access", { body: { name: "stranger", password: "stranger-long-password" } });
+    const denied = await call(base, "DELETE", `/accounts/requests/${stranger.body.id}`, { auth: basic });
+    check("the admin can deny", denied.status === 200, `got ${denied.status}`);
+    const deniedSeen = await call(base, "GET", `/access/${stranger.body.id}`);
+    check("the asker can see it was denied", deniedSeen.body.status === "denied", JSON.stringify(deniedSeen.body));
+    const deniedIn = await fetch(`${authBase}/auth?scope=catalog`, {
+      headers: { authorization: basicFor("stranger", "stranger-long-password"), "x-forwarded-uri": "/opds" },
+    });
+    check("a denied request signs nobody in", deniedIn.status === 401, `got ${deniedIn.status}`);
+
+    let capped = false;
+    for (let i = 0; i < 25; i++) {
+      const r = await call(base, "POST", "/access", { body: { name: `flood${i}`, password: "flooding-long-password" } });
+      if (r.status === 429) { capped = true; break; }
+    }
+    check("only so many can wait at once", capped);
+
     // --- guessing ----------------------------------------------------
+    const latecomer = await call(base, "POST", "/accounts", { auth: basic, body: { name: "latecomer" } });
     const guesser = { "x-forwarded-for": "203.0.113.9" };
     let lockedOut = false;
     for (let i = 0; i < 12; i++) {
@@ -536,8 +604,11 @@ const main = async () => {
     }
     check("one stale password retried is not a lockout", !staleLocked);
 
+    // A login that already signed in recently is remembered and still
+    // works — behind Caddy everyone shares one address, and a guesser
+    // should not lock the household out. One not yet seen is refused.
     const guesserRight = await fetch(`${authBase}/auth?scope=catalog`, {
-      headers: { authorization: basic, "x-forwarded-uri": "/opds", ...guesser },
+      headers: { authorization: basicFor("latecomer", latecomer.body.password), "x-forwarded-uri": "/opds", ...guesser },
     });
     check("a locked-out address is refused even the right password", guesserRight.status === 429, `got ${guesserRight.status}`);
   } finally {

@@ -106,6 +106,31 @@ export function createAccounts(db, { adminUser, adminPassword }) {
     );
   `);
 
+  db.exec(`
+    -- Someone asking for a login, from the app, before they have one.
+    -- The phone makes up its own password and sends it here; only its
+    -- hash is kept, and approving moves that hash into account. So no
+    -- password is ever stored readable or handed back over the wire.
+    CREATE TABLE IF NOT EXISTS access_request (
+      id          TEXT PRIMARY KEY,
+      name        TEXT NOT NULL,
+      pass_hash   TEXT NOT NULL,
+      status      TEXT NOT NULL,
+      created_at  INTEGER NOT NULL,
+      decided_at  INTEGER
+    );
+  `);
+
+  // Asking is open to anyone who can reach the server, which behind
+  // `tailscale serve` all looks like one address. So there is no
+  // per-address limit to lean on: instead, only so many can wait at
+  // once, and an unanswered one goes away on its own.
+  const WAITING_MAX = 20;
+  const WAITING_MS = 7 * 24 * 60 * 60 * 1000;
+  // An answered one is kept a while so the phone that asked can find
+  // out, even if it was off when the admin said yes.
+  const ANSWERED_MS = 7 * 24 * 60 * 60 * 1000;
+
   // Every request a phone makes — each page of a chapter, each cover —
   // passes through `login`, and scrypt is deliberately slow. A signed-in
   // credential is remembered by its hash for a few minutes, and the
@@ -220,6 +245,87 @@ export function createAccounts(db, { adminUser, adminPassword }) {
     return result.changes > 0;
   }
 
+  function prune() {
+    const now = Date.now();
+    db.prepare("DELETE FROM access_request WHERE status = 'pending' AND created_at < ?").run(now - WAITING_MS);
+    db.prepare("DELETE FROM access_request WHERE status != 'pending' AND decided_at < ?").run(now - ANSWERED_MS);
+  }
+
+  function nameProblem(name) {
+    if (!NAME.test(name)) {
+      return { error: "a name is 1–32 lowercase letters, digits, dots, dashes or underscores" };
+    }
+    if (name === String(adminUser).toLowerCase()) return { error: "that name is taken", status: 409 };
+    if (db.prepare("SELECT 1 FROM account WHERE name = ?").get(name)) {
+      return { error: "that name is taken", status: 409 };
+    }
+    return null;
+  }
+
+  /// Someone without a login asks for one, with a password their phone
+  /// made up. Nothing changes for them until the admin approves it.
+  function requestAccess(rawName, password) {
+    prune();
+    const name = String(rawName ?? "").trim().toLowerCase();
+    const problem = nameProblem(name);
+    if (problem) return problem;
+    if (typeof password !== "string" || password.length < 16 || password.length > 128) {
+      return { error: "the app sends a password of 16 to 128 characters" };
+    }
+    if (db.prepare("SELECT 1 FROM access_request WHERE name = ? AND status = 'pending'").get(name)) {
+      return { error: "someone has already asked for that name", status: 409 };
+    }
+    // Checked before hashing, so a flood costs a count and not scrypt.
+    const waiting = db.prepare("SELECT COUNT(*) AS n FROM access_request WHERE status = 'pending'").get().n;
+    if (waiting >= WAITING_MAX) {
+      return { error: "too many people are waiting already; ask the server's admin", status: 429 };
+    }
+    const id = randomBytes(16).toString("hex");
+    db.prepare(
+      "INSERT INTO access_request (id, name, pass_hash, status, created_at) VALUES (?, ?, ?, 'pending', ?)",
+    ).run(id, name, hashPassword(password), Date.now());
+    return { request: { id, name, status: "pending" } };
+  }
+
+  /// Where a request stands, for the phone that made it. The id is the
+  /// only thing that finds it, and it is 128 random bits.
+  function requestStatus(id) {
+    prune();
+    const row = db.prepare("SELECT name, status FROM access_request WHERE id = ?").get(String(id));
+    return row ? { name: row.name, status: row.status } : null;
+  }
+
+  function waiting() {
+    prune();
+    return db
+      .prepare("SELECT id, name, created_at FROM access_request WHERE status = 'pending' ORDER BY created_at")
+      .all()
+      .map((r) => ({ id: r.id, name: r.name, createdAt: r.created_at }));
+  }
+
+  function approve(id) {
+    prune();
+    const row = db.prepare("SELECT name, pass_hash FROM access_request WHERE id = ? AND status = 'pending'").get(String(id));
+    if (!row) return { error: "no such request waiting", status: 404 };
+    // The name was free when they asked; the admin may have used it since.
+    const problem = nameProblem(row.name);
+    if (problem) return problem;
+    db.prepare("INSERT INTO account (name, pass_hash, role, created_at) VALUES (?, ?, 'user', ?)")
+      .run(row.name, row.pass_hash, Date.now());
+    db.prepare("UPDATE access_request SET status = 'approved', decided_at = ?, pass_hash = '' WHERE id = ?")
+      .run(Date.now(), String(id));
+    forget();
+    return { account: { name: row.name, role: "user", builtin: false } };
+  }
+
+  function deny(id) {
+    prune();
+    const result = db
+      .prepare("UPDATE access_request SET status = 'denied', decided_at = ?, pass_hash = '' WHERE id = ? AND status = 'pending'")
+      .run(Date.now(), String(id));
+    return result.changes > 0;
+  }
+
   /// The credential every upstream knows, for Caddy to put on the
   /// request in place of the person's own.
   function upstreamHeader() {
@@ -227,5 +333,8 @@ export function createAccounts(db, { adminUser, adminPassword }) {
     return "Basic " + Buffer.from(`${adminUser}:${adminPassword}`).toString("base64");
   }
 
-  return { login, list, create, resetPassword, remove, upstreamHeader, adminUser };
+  return {
+    login, list, create, resetPassword, remove, upstreamHeader, adminUser,
+    requestAccess, requestStatus, waiting, approve, deny,
+  };
 }

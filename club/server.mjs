@@ -308,7 +308,29 @@ async function route(req, res, url) {
   if (path === "/accounts/me" && req.method === "GET") {
     const account = signedIn(req);
     if (!account) return challenge(res, req);
-    return send(res, 200, { name: account.name, role: account.role, builtin: account.builtin });
+    const me = { name: account.name, role: account.role, builtin: account.builtin };
+    // So the app can show the admin that someone is waiting.
+    if (account.role === "admin") me.waiting = accounts.waiting().length;
+    return send(res, 200, me);
+  }
+
+  // --- asking for a login -------------------------------------------
+  //
+  // Open, because the person asking has no login yet. They send a name
+  // and a password their phone made up; the admin approves or denies it
+  // from the app, and the phone checks back with the id it was given.
+  if (path === "/access" && req.method === "POST") {
+    const body = await readJSON(req, 4 * 1024);
+    const asked = accounts.requestAccess(body.name, body.password);
+    if (asked.error) return fail(res, asked.status ?? 400, asked.error);
+    return send(res, 202, asked.request);
+  }
+
+  const accessMatch = path.match(/^\/access\/([0-9a-f]{32})$/);
+  if (accessMatch && req.method === "GET") {
+    const status = accounts.requestStatus(accessMatch[1]);
+    if (!status) return fail(res, 404, "no such request; it may have expired");
+    return send(res, 200, status);
   }
 
   if (path === "/accounts" || path.startsWith("/accounts/")) {
@@ -318,6 +340,23 @@ async function route(req, res, url) {
 
     if (path === "/accounts" && req.method === "GET") {
       return send(res, 200, { accounts: accounts.list() });
+    }
+
+    if (path === "/accounts/requests" && req.method === "GET") {
+      return send(res, 200, { requests: accounts.waiting() });
+    }
+
+    const approveMatch = path.match(/^\/accounts\/requests\/([0-9a-f]{32})\/approve$/);
+    if (approveMatch && req.method === "POST") {
+      const approved = accounts.approve(approveMatch[1]);
+      if (approved.error) return fail(res, approved.status ?? 400, approved.error);
+      return send(res, 200, approved);
+    }
+
+    const requestMatch = path.match(/^\/accounts\/requests\/([0-9a-f]{32})$/);
+    if (requestMatch && req.method === "DELETE") {
+      if (!accounts.deny(requestMatch[1])) return fail(res, 404, "no such request waiting");
+      return send(res, 200, { ok: true });
     }
 
     if (path === "/accounts" && req.method === "POST") {
