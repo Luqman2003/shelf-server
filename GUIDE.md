@@ -11,11 +11,12 @@ for installing it.
 
 | File | Lines | What it is |
 | --- | --- | --- |
-| `club/server.mjs` | ~690 | the whole backend: accounts, invites, threads, comments, the pairing page |
+| `club/server.mjs` | ~790 | the whole backend: clubs, invites, threads, comments, the pairing page, the login check |
+| `club/accounts.mjs` | ~230 | one login per person: hashing, the allowlist for non-admins, lockout |
 | `club/backup.mjs` | ~150 | snapshots of `club.db`, and the retention that keeps them from eating the disk |
-| `club/test.mjs` | ~400 | 60 end-to-end checks against a real server on a throwaway database |
-| `club/Dockerfile` | 24 | `node:22-alpine`, two files, no dependencies |
-| `Caddyfile` | ~60 | one origin, six routes |
+| `club/test.mjs` | ~550 | 101 end-to-end checks against a real server on a throwaway database |
+| `club/Dockerfile` | 24 | `node:22-alpine`, three files, no dependencies |
+| `Caddyfile` | ~100 | one origin, six routes, one login check |
 | `docker-compose.yml` | ~100 | caddy + opdshelf + club |
 | `web/setup.html` | ~150 | the QR pairing page, filled in at request time |
 | `install.sh` | ~145 | writes `.env`, starts the stack, prints the credentials once |
@@ -33,7 +34,7 @@ node club/test.mjs
 
 It spawns the real server against a temporary database and drives it
 over HTTP, so what is tested is what a phone would get: status codes,
-tokens, and the refusals. No mocks. Sixty checks, about four seconds.
+tokens, and the refusals. No mocks. A hundred and one checks, a few seconds.
 
 **If you change a route, add a check.** The suite is the only reason
 anyone can touch this file confidently, and it is cheap to extend —
@@ -60,17 +61,41 @@ shows up like anything else.
 
 ## How a request gets in
 
-One origin, four routes, and the app depends on that being one origin:
+One origin, and the app depends on that being one origin:
 it resolves credentials and cover authentication by origin, so
 splitting them across ports would mean several sources, several
 passwords, and covers that silently fail to load.
 
 ```
-:80  /discover/*  → discover:3001   shelf-novels, if installed
-     /club/*      → club:3002
-     /setup*      → club:3002       behind the host credential
-     /*           → opdshelf:3000
+:80  /discover/*  → discover:3001   shelf-novels, if installed   signed in
+     /manga/*     → manga:3002      shelf-manga, if installed    signed in
+     /club/*      → club:3002       checks its own tokens
+     /setup*      → club:3002       checks its own logins
+     /healthz     → opdshelf:3000   open
+     /*           → opdshelf:3000   signed in; non-admins get the feed only
 ```
+
+### Who is signing in
+
+Each person has their own login: the admin's from `.env`, plus the
+accounts the admin makes in the app (Settings → the source → Accounts).
+OPDShelf and the fetchers only know the admin credential, so Caddy's
+`forward_auth` asks the club's login check on port 3005 first. On yes
+it replaces the person's `Authorization` header with the admin's
+(`copy_headers X-Shelf-Upstream>Authorization`) and proxies as before.
+
+- Port 3005 is reachable only on the Docker network. Its answer carries
+  the admin credential, and `/club/*` is public to invite holders, so
+  it is deliberately not a route under `/club`.
+- `scope=catalog` keeps non-admins to the feed and what it links to
+  (`/opds`, `/download/`, `/cover/`, `/page/` …). OPDShelf's `/admin`,
+  `/api/*` and `/kosync` would act with the admin's rights, so they 403.
+- A good login is remembered for ten minutes by the hash of its header;
+  any account change forgets everything. Ten *distinct* wrong
+  credentials from one address in ten minutes locks that address out.
+- Accounts are not linked to clubs. Anyone signed in can start a club;
+  removing an account does not remove that person from clubs.
+- With the club down nothing can sign in, so the whole server is down.
 
 `/discover` stays routed whether or not shelf-novels is installed.
 With nothing there Caddy answers 502, and the app treats anything but
@@ -213,17 +238,21 @@ on this server that held somebody else's password.
   ls-files` — `.env` and large EPUBs are gitignored on disk and must
   not travel.
 - **`/healthz` is the only open route.** Everything else, pairing page
-  included, needs credentials.
+  included, needs credentials — except `/club/*`, which checks its own
+  invite tokens.
+- **Port 3005 must never be published.** It answers with the admin
+  credential to anyone who signs in.
 
 ## Where things live
 
 ```
-Caddyfile          one origin, four routes
+Caddyfile          one origin, six routes, forward_auth to club:3005
 docker-compose.yml caddy · opdshelf · club, on a network named `shelf`
 install.sh         first run; idempotent
 club/server.mjs    routes top to bottom, in the order a client meets them
 club/backup.mjs    snapshot, verify, prune
-club/test.mjs      60 checks; run it
+club/accounts.mjs  logins, the non-admin allowlist, lockout
+club/test.mjs      101 checks; run it
 web/setup.html     pairing page; tokens filled in at request time
 data/books/        what OPDShelf serves — shared with shelf-novels
 data/club.db       the club; backups beside it in data/backups

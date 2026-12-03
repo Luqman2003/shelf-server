@@ -31,7 +31,7 @@ catalog that speaks OPDS 1.2 — somebody else's Calibre included.
 ```
 caddy      one front door on one port
 opdshelf   turns a folder of EPUBs into an OPDS 1.2 catalog
-club       accounts and comments for reading groups
+club       logins, and accounts and comments for reading groups
 ```
 
 The club is the part nobody else has built: passage-anchored discussion
@@ -170,9 +170,19 @@ turns into a corruption.
 
 ## Authentication
 
-Basic auth, one set of credentials for the catalog, the admin panel and
-the shim, so the app holds one secret. `/healthz` is open; everything
-else, including the pairing page, is not.
+Basic auth, with a login per person. The admin's is the one in `.env`;
+the admin adds everyone else from the app (Settings → the source →
+Accounts), which shows a QR code that signs the other phone in as
+themselves. Everyone shares the books on the server; each person's
+shelf and reading position stay on their own phone. Accounts other than
+the admin can read and fetch books but cannot reach OPDShelf's admin
+pages or upload/delete API.
+
+Caddy checks every request with the club service (an internal port,
+3005, never published) and passes the admin credential upstream, so
+OPDShelf and the fetchers still know only one secret. `/healthz` is
+open; `/club/*` checks its own invite tokens; everything else, including
+the pairing page, needs a login.
 
 The shim binds to the Docker network only and is reachable solely
 through Caddy. It writes `library.txt` and spawns scrapers, so it should
