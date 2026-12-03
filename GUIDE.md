@@ -11,10 +11,10 @@ for installing it.
 
 | File | Lines | What it is |
 | --- | --- | --- |
-| `club/server.mjs` | ~790 | the whole backend: clubs, invites, threads, comments, the pairing page, the login check |
-| `club/accounts.mjs` | ~330 | one login per person: hashing, the allowlist for non-admins, lockout, asking to join |
+| `club/server.mjs` | ~1220 | the whole backend: groups, their books, readers' progress and ratings, invites, comments, profile backups, the pairing page, the login check |
+| `club/accounts.mjs` | ~340 | one login per person: hashing, the allowlist for non-admins, lockout, asking to join |
 | `club/backup.mjs` | ~150 | snapshots of `club.db`, and the retention that keeps them from eating the disk |
-| `club/test.mjs` | ~550 | 123 end-to-end checks against a real server on a throwaway database |
+| `club/test.mjs` | ~730 | 163 end-to-end checks against a real server on a throwaway database |
 | `club/Dockerfile` | 24 | `node:22-alpine`, three files, no dependencies |
 | `Caddyfile` | ~100 | one origin, six routes, one login check |
 | `docker-compose.yml` | ~100 | caddy + opdshelf + club |
@@ -34,7 +34,7 @@ node club/test.mjs
 
 It spawns the real server against a temporary database and drives it
 over HTTP, so what is tested is what a phone would get: status codes,
-tokens, and the refusals. No mocks. A hundred and twenty-three checks, a few seconds.
+tokens, and the refusals. No mocks. A hundred and sixty-three checks, a few seconds.
 
 **If you change a route, add a check.** The suite is the only reason
 anyone can touch this file confidently, and it is cheap to extend —
@@ -123,6 +123,91 @@ it. This cost a crash loop once. There is no access log by design:
 every request here is a member opening a chapter, and a timestamped
 line per request is a reading diary kept on someone else's machine.
 
+## "I want to add a route"
+
+Routes are plain `if` blocks in `route()` in `club/server.mjs`, top to
+bottom in the order a phone meets them. Copy the nearest one. The
+rating route is a good template, because it has every usual step:
+
+```js
+const ratingMatch = path.match(/^\/books\/([A-Za-z0-9_-]+)\/rating$/);
+if (req.method === "PUT" && ratingMatch) {
+  const me = member(req);                                   // 1. who is asking
+  if (!me) return fail(res, 401, "member token required");
+  const book = bookRow(ratingMatch[1]);                     // 2. does it exist, in *their* group
+  if (!book || book.club_id !== me.club_id) return fail(res, 404, "no such book");
+  const body = await readJSON(req);                         // 3. read and check the input
+  ...
+  return send(res, 200, { rating });                        // 4. answer
+}
+```
+
+Step 2 is the one that matters: always check the thing belongs to the
+caller's group, or a member of one group can reach into another.
+
+Then add checks to `club/test.mjs` for the success and each refusal,
+and run it. Then add the call to the app in `Shelf/Clubs/ClubClient.swift`.
+
+## "I want to store something new"
+
+Tables are made with `CREATE TABLE IF NOT EXISTS` near the top of
+`server.mjs`. A **new column on an existing table** goes through
+`addColumn`, so a database that already exists gets it on the next
+start without a migration step:
+
+```js
+addColumn("reader", "rating", "REAL");   // null until set
+```
+
+Give it a default (`INTEGER NOT NULL DEFAULT 0`) or let it be null;
+existing rows need a value either way. Never rename or drop a column:
+older app builds may still send or expect it.
+
+## Group books, progress and ratings
+
+A group holds **books** (`book`), and each member reading one is a
+**reader** row (`reader`: progress 0–1, and rating). `groupFor(me)`
+builds everything the group screen shows in one answer, and
+`bookFor(book, me)` builds one book, including each reader's
+`progress`, `rating` and `isYou`.
+
+| Route | Who | Does |
+| --- | --- | --- |
+| `GET /clubs/:id` | a member | the whole group, its books and readers |
+| `POST /clubs/:id/books` | a member | suggest a book (409 if the group is full or already has it) |
+| `POST` / `DELETE /books/:id/readers` | a member | join or leave reading a book |
+| `PUT /books/:id/progress` | a reader | `{progress}` 0–1; 409 if you have not joined the book |
+| `PUT /books/:id/rating` | a reader | `{rating}` 0.5–5, rounded to half stars, or `null` to clear; 409 if not reading |
+| `PATCH /clubs/:id/membership` | a member | `{displayName}` (three changes per member, `renames_left`) or `{autoJoin}` |
+| `PATCH` / `DELETE /books/:id` | the host | finish or remove a book |
+
+The app decides what to send. The server stores a rating only from
+someone reading the book, and never works out averages: the app does
+that from the readers it is sent.
+
+## Profile backups
+
+`GET` / `PUT /accounts/me/profile`, for **any signed-in account, for
+itself only**: there is no way to name someone else's. The body is
+stored as given in the `profile` table (`account`, `body`,
+`updated_at`), up to 512 KB, and the server never looks inside it.
+`GET` answers 404 until the first save. Deleting an account deletes its
+backup.
+
+The app also offers a backup *file* that needs no server at all, so
+this route is a convenience for people who run one, not a requirement.
+
+## Shipping a change
+
+```bash
+node club/test.mjs                          # all green first
+git push                                    # the home server pulls from GitHub
+ssh home 'cd ~/shelf-server && git pull --ff-only origin main && docker compose up -d --build club caddy'
+```
+
+The club rebuilds in a few seconds; `docker compose ps` should show it
+healthy again. New columns are added on that start.
+
 ## The club's shape
 
 ### Two kinds of caller
@@ -144,6 +229,12 @@ display name they chose is the only thing this server knows about them,
 and nothing assembles an identity across clubs. **That is the whole
 privacy model, and it only holds if there is never an account table
 above this.** Think hard before adding one.
+
+Accounts (`accounts.mjs`) and profile backups now exist, and they keep
+to this: an account signs in to the *server* and owns one backup blob,
+and nothing links it to any membership row. "One name everywhere" is
+done by the phone renaming each membership in turn, not by a join on
+the server.
 
 ### What a club is for
 
@@ -167,6 +258,11 @@ member's own device.
 | Leave | yourself — the owner only when last out |
 | Remove a member | the owner |
 | Edit or delete a comment | its author, nobody else |
+| Suggest a book, join reading it | any member |
+| Set progress or a rating | yourself, on a book you are reading |
+| Rename yourself | yourself, three times per group |
+| Finish or remove a book, change the group's rules | the owner |
+| Read or write a profile backup | the signed-in account, its own only |
 
 An owner who could rewrite anyone's comment would be a moderator,
 which is a different thing from whoever happens to run the server.
@@ -267,7 +363,7 @@ install.sh         first run; idempotent
 club/server.mjs    routes top to bottom, in the order a client meets them
 club/backup.mjs    snapshot, verify, prune
 club/accounts.mjs  logins, the non-admin allowlist, lockout
-club/test.mjs      123 checks; run it
+club/test.mjs      163 checks; run it
 web/setup.html     pairing page; tokens filled in at request time
 data/books/        what OPDShelf serves — shared with shelf-novels
 data/club.db       the club; backups beside it in data/backups
