@@ -12,9 +12,9 @@ for installing it.
 | File | Lines | What it is |
 | --- | --- | --- |
 | `club/server.mjs` | ~790 | the whole backend: clubs, invites, threads, comments, the pairing page, the login check |
-| `club/accounts.mjs` | ~230 | one login per person: hashing, the allowlist for non-admins, lockout |
+| `club/accounts.mjs` | ~330 | one login per person: hashing, the allowlist for non-admins, lockout, asking to join |
 | `club/backup.mjs` | ~150 | snapshots of `club.db`, and the retention that keeps them from eating the disk |
-| `club/test.mjs` | ~550 | 101 end-to-end checks against a real server on a throwaway database |
+| `club/test.mjs` | ~550 | 123 end-to-end checks against a real server on a throwaway database |
 | `club/Dockerfile` | 24 | `node:22-alpine`, three files, no dependencies |
 | `Caddyfile` | ~100 | one origin, six routes, one login check |
 | `docker-compose.yml` | ~100 | caddy + opdshelf + club |
@@ -34,7 +34,7 @@ node club/test.mjs
 
 It spawns the real server against a temporary database and drives it
 over HTTP, so what is tested is what a phone would get: status codes,
-tokens, and the refusals. No mocks. A hundred and one checks, a few seconds.
+tokens, and the refusals. No mocks. A hundred and twenty-three checks, a few seconds.
 
 **If you change a route, add a check.** The suite is the only reason
 anyone can touch this file confidently, and it is cheap to extend —
@@ -96,6 +96,21 @@ it replaces the person's `Authorization` header with the admin's
 - Accounts are not linked to clubs. Anyone signed in can start a club;
   removing an account does not remove that person from clubs.
 - With the club down nothing can sign in, so the whole server is down.
+
+### Asking to join
+
+Someone without a login can ask for one from the app (Add a source →
+Ask for one). The phone makes up a password and sends it with a name to
+`POST /club/access`, which is open, and gets back an id. Only the
+password's hash is kept. The admin sees the request in Accounts and
+approves (`POST /club/accounts/requests/:id/approve`) or denies it
+(`DELETE …/:id`). Approval moves the stored hash into `account`, so no
+password is ever stored readable or sent back. The phone polls
+`GET /club/access/:id` and turns into an ordinary source on `approved`.
+
+At most 20 requests wait at once, and a pending one expires after a
+week. There is no per-address limit, because behind `tailscale serve`
+and Caddy everyone arrives from the same address.
 
 `/discover` stays routed whether or not shelf-novels is installed.
 With nothing there Caddy answers 502, and the app treats anything but
@@ -252,7 +267,7 @@ install.sh         first run; idempotent
 club/server.mjs    routes top to bottom, in the order a client meets them
 club/backup.mjs    snapshot, verify, prune
 club/accounts.mjs  logins, the non-admin allowlist, lockout
-club/test.mjs      101 checks; run it
+club/test.mjs      123 checks; run it
 web/setup.html     pairing page; tokens filled in at request time
 data/books/        what OPDShelf serves — shared with shelf-novels
 data/club.db       the club; backups beside it in data/backups

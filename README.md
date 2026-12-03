@@ -173,7 +173,8 @@ turns into a corruption.
 Basic auth, with a login per person. The admin's is the one in `.env`;
 the admin adds everyone else from the app (Settings → the source →
 Accounts), which shows a QR code that signs the other phone in as
-themselves. Everyone shares the books on the server; each person's
+themselves. Someone can also ask from their own phone (Add a source →
+Ask for one); the admin sees the request in Accounts and lets them in. Everyone shares the books on the server; each person's
 shelf and reading position stay on their own phone. Accounts other than
 the admin can read and fetch books but cannot reach OPDShelf's admin
 pages or upload/delete API.
