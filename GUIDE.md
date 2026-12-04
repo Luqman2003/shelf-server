@@ -266,9 +266,20 @@ hold the same words, so a comment on a passage means the same thing to
 both. Two people holding the same *title* from different sources do
 not, which is the case this is careful about.
 
+Manga is the same idea one level up. shelf-manga stamps every chapter's
+`ComicInfo.xml` with the series' ref, `sourceId:mangaId`, under the same
+vocabulary, so a group's book is a whole series in one scanlation.
+
 A thread stores its anchor as JSON and never interprets it. What makes
 a passage findable is a question about the book, and the book is on the
-member's own device.
+member's own device. The server checks only that there is something to
+find. That is one of two things:
+
+- **Words**: `exact`, the passage itself, with `before`, `after`,
+  `chapterTitle` and `progression` to narrow the search.
+- **A page**: `page`, counted from 0, plus `chapter` for a series read a
+  chapter at a time. A comic has no words to quote, and a page is what
+  people point at anyway.
 
 ### Permissions, as they stand
 

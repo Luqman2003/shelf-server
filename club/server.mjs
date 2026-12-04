@@ -92,7 +92,8 @@ db.exec(`
     created_at  INTEGER NOT NULL
   );
 
-  -- A thread is one passage somebody wanted to talk about.
+  -- A thread is one passage somebody wanted to talk about, or one page
+  -- of a comic.
   --
   -- The anchor is stored as JSON and never interpreted here: what makes
   -- a passage findable is a question about the book, and the book is on
@@ -674,11 +675,31 @@ async function route(req, res, url) {
     if (!text) return fail(res, 400, "a comment needs something in it");
     if (text.length > 4000) return fail(res, 400, "that comment is too long");
 
-    // `exact` is the passage itself and the only part that can find it
-    // again in somebody else's copy. Without it there is nothing to
-    // match on, and a thread that cannot be placed is just a note.
-    if (!anchor || typeof anchor !== "object" || !String(anchor.exact ?? "").trim()) {
-      return fail(res, 400, "anchor.exact is required");
+    // Two kinds of place, and a thread needs one of them.
+    //
+    // - Words: `exact` is the passage itself and the only part that can
+    //   find it again in somebody else's copy.
+    // - A page: `page`, counted from 0, and `chapter` when the book is a
+    //   series read a chapter at a time. A comic has no words to quote,
+    //   and a page is the unit people point at anyway ("the spread on
+    //   page 12"). Matching it is safe only because the group's book is
+    //   one edition: page 12 of another scanlation is a different page.
+    //
+    // Without either there is nothing to match on, and a thread that
+    // cannot be placed is just a note.
+    if (!anchor || typeof anchor !== "object" || Array.isArray(anchor)) {
+      return fail(res, 400, "anchor.exact or anchor.page is required");
+    }
+    const quotes = Boolean(String(anchor.exact ?? "").trim());
+    const pages = anchor.page !== undefined;
+    if (!quotes && !pages) return fail(res, 400, "anchor.exact or anchor.page is required");
+    if (pages) {
+      if (!Number.isInteger(anchor.page) || anchor.page < 0 || anchor.page > 100000) {
+        return fail(res, 400, "anchor.page is a page number from 0");
+      }
+      if (anchor.chapter != null && !(typeof anchor.chapter === "number" && Number.isFinite(anchor.chapter))) {
+        return fail(res, 400, "anchor.chapter is a number");
+      }
     }
 
     // Which of the group's books the passage is in. Older apps send

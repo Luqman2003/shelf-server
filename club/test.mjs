@@ -465,6 +465,39 @@ const main = async () => {
       token: sam, body: { bookId: bid, body: "The lighthouse!", anchor: { exact: "the lighthouse" } },
     });
     check("a thread can name its book", thread.status === 201);
+
+    // --- comics: threads on a page ------------------------------------
+    const onPage = await call(base, "POST", `/clubs/${gid}/threads`, {
+      token: sam, body: { bookId: bid, body: "That spread.", anchor: { chapter: 12, page: 7 } },
+    });
+    check("a thread can sit on a page", onPage.status === 201, `got ${onPage.status} ${JSON.stringify(onPage.body)}`);
+    check(
+      "the page comes back as written",
+      onPage.body.thread?.anchor?.page === 7 && onPage.body.thread?.anchor?.chapter === 12,
+      JSON.stringify(onPage.body.thread?.anchor)
+    );
+    const loose = await call(base, "POST", `/clubs/${gid}/threads`, {
+      token: sam, body: { bookId: bid, body: "Cover page.", anchor: { page: 0 } },
+    });
+    check("a single comic needs no chapter", loose.status === 201, `got ${loose.status}`);
+    for (const [label, anchor] of [
+      ["a negative page", { chapter: 1, page: -1 }],
+      ["a fractional page", { chapter: 1, page: 2.5 }],
+      ["a page that is text", { chapter: 1, page: "7" }],
+      ["a chapter that is text", { chapter: "one", page: 1 }],
+      ["an empty anchor", {}],
+    ]) {
+      const bad = await call(base, "POST", `/clubs/${gid}/threads`, {
+        token: sam, body: { bookId: bid, body: "x", anchor },
+      });
+      check(`${label} is refused`, bad.status === 400, `got ${bad.status}`);
+    }
+    // Back out of the count the next checks expect.
+    for (const t of [onPage.body.thread?.id, loose.body.thread?.id]) {
+      const first = (await call(base, "GET", `/clubs/${gid}/threads?book=${bid}`, { token: sam }))
+        .body.threads.find((x) => x.id === t)?.comments?.[0]?.id;
+      if (first) await call(base, "DELETE", `/comments/${first}`, { token: sam });
+    }
     const byBook = await call(base, "GET", `/clubs/${gid}/threads?book=${bid}`, { token: sam });
     check("threads can be read per book", byBook.body.threads.length === 1);
     const counted = await call(base, "GET", `/clubs/${gid}`, { token: sam });
