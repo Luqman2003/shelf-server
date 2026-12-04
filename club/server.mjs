@@ -182,6 +182,14 @@ addColumn("thread", "book_id", "TEXT");
 // A reader's stars for a book, 0.5–5, shown to the rest of the group.
 // Null until they rate it; their app clears it if they stop sharing.
 addColumn("reader", "rating", "REAL");
+// When this reader last looked at the book's comments. Anything someone
+// else wrote after it is unread. Kept on the server rather than the
+// phone so it survives a reinstall and is the same on every device.
+// Existing readers start at "now" the first time this column appears,
+// so an update does not light up every old comment as new.
+const hadSeen = db.prepare("PRAGMA table_info(reader)").all().some((c) => c.name === "seen_at");
+addColumn("reader", "seen_at", "INTEGER");
+if (!hadSeen) db.prepare("UPDATE reader SET seen_at = ?").run(Date.now());
 
 // Every one-book club gets its book as a row, with everyone in it
 // reading, and its threads pointed at it.
@@ -912,6 +920,25 @@ async function route(req, res, url) {
     return send(res, 200, { progress });
   }
 
+  // --- you have read the comments, up to a point ---------------------
+  // `upTo` is the newest comment the app actually showed, not the time
+  // of the request: a comment that arrives between the two stays unread.
+  const seenMatch = path.match(/^\/books\/([A-Za-z0-9_-]+)\/seen$/);
+  if (req.method === "PUT" && seenMatch) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+    const book = bookRow(seenMatch[1]);
+    if (!book || book.club_id !== me.club_id) return fail(res, 404, "no such book");
+    const body = await readJSON(req);
+    const upTo = Math.min(Number(body.upTo) || now(), now());
+    // Never backwards: two phones on one membership can only move it on.
+    const changed = db.prepare(
+      "UPDATE reader SET seen_at = MAX(COALESCE(seen_at, 0), ?) WHERE book_id = ? AND member_id = ?"
+    ).run(upTo, book.id, me.id).changes;
+    if (!changed) return fail(res, 409, "join the book first");
+    return send(res, 200, { unread: unreadFor(book.id, me.id) });
+  }
+
   // --- your stars for a book, for the group to see -------------------
   const ratingMatch = path.match(/^\/books\/([A-Za-z0-9_-]+)\/rating$/);
   if (req.method === "PUT" && ratingMatch) {
@@ -1010,6 +1037,24 @@ function sweep(clubID) {
   ).run(clubID, now());
 }
 
+/// When `memberID` last read this book's comments; anything later by
+/// someone else is unread. Null when they are not reading the book,
+/// since its comments are only shown inside it.
+function seenSince(bookID, memberID) {
+  const r = db.prepare("SELECT seen_at, joined_at FROM reader WHERE book_id = ? AND member_id = ?").get(bookID, memberID);
+  return r ? r.seen_at ?? r.joined_at : null;
+}
+
+/// Comments in a book that `memberID` has not seen. Their own never count.
+function unreadFor(bookID, memberID) {
+  const since = seenSince(bookID, memberID);
+  if (since === null) return 0;
+  return db.prepare(
+    `SELECT COUNT(*) AS n FROM comment c JOIN thread t ON t.id = c.thread_id
+     WHERE t.book_id = ? AND c.member_id != ? AND c.created_at > ?`
+  ).get(bookID, memberID, since).n;
+}
+
 function bookFor(b, me) {
   const club = db.prepare("SELECT show_suggester FROM club WHERE id = ?").get(b.club_id);
   const readers = db
@@ -1038,6 +1083,7 @@ function bookFor(b, me) {
     suggestedBy: club.show_suggester || b.suggested_by === me.id ? suggester ?? null : null,
     suggestedByYou: b.suggested_by === me.id,
     comments,
+    unread: unreadFor(b.id, me.id),
     readers: readers.map((r) => ({
       memberId: r.member_id,
       displayName: r.display_name,
@@ -1090,6 +1136,8 @@ function groupFor(me) {
     })),
     books: books.filter((b) => b.status === "open"),
     finished: books.filter((b) => b.status === "finished"),
+    // Across every book, for the badge on the group's row.
+    unread: books.reduce((n, b) => n + b.unread, 0),
   };
 }
 
@@ -1105,9 +1153,10 @@ function groupFor(me) {
 /// same one.
 function threadFor(threadID, me) {
   const t = db
-    .prepare("SELECT id, anchor, created_at FROM thread WHERE id = ?")
+    .prepare("SELECT id, anchor, created_at, book_id FROM thread WHERE id = ?")
     .get(threadID);
   if (!t) return null;
+  const since = me && t.book_id ? seenSince(t.book_id, me.id) : null;
 
   const comments = db
     .prepare(
@@ -1135,6 +1184,8 @@ function threadFor(threadID, me) {
       createdAt: c.created_at,
       editedAt: c.edited_at ?? null,
       mine: Boolean(me) && c.member_id === me.id,
+      // Someone else's, written since you last opened the comments.
+      new: since !== null && c.member_id !== me.id && c.created_at > since,
       // A member who has left keeps their words and loses their name.
       author: c.display_name ?? "Someone who left",
     })),

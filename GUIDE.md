@@ -11,10 +11,10 @@ for installing it.
 
 | File | Lines | What it is |
 | --- | --- | --- |
-| `club/server.mjs` | ~1220 | the whole backend: groups, their books, readers' progress and ratings, invites, comments, profile backups, the pairing page, the login check |
+| `club/server.mjs` | ~1270 | the whole backend: groups, their books, readers' progress and ratings, invites, comments, profile backups, the pairing page, the login check |
 | `club/accounts.mjs` | ~340 | one login per person: hashing, the allowlist for non-admins, lockout, asking to join |
 | `club/backup.mjs` | ~150 | snapshots of `club.db`, and the retention that keeps them from eating the disk |
-| `club/test.mjs` | ~730 | 163 end-to-end checks against a real server on a throwaway database |
+| `club/test.mjs` | ~760 | 174 end-to-end checks against a real server on a throwaway database |
 | `club/Dockerfile` | 24 | `node:22-alpine`, three files, no dependencies |
 | `Caddyfile` | ~100 | one origin, six routes, one login check |
 | `docker-compose.yml` | ~100 | caddy + opdshelf + club |
@@ -178,12 +178,34 @@ builds everything the group screen shows in one answer, and
 | `POST` / `DELETE /books/:id/readers` | a member | join or leave reading a book |
 | `PUT /books/:id/progress` | a reader | `{progress}` 0–1; 409 if you have not joined the book |
 | `PUT /books/:id/rating` | a reader | `{rating}` 0.5–5, rounded to half stars, or `null` to clear; 409 if not reading |
+| `PUT /books/:id/seen` | a reader | `{upTo}` ms, the newest comment the app showed; answers `{unread}`; 409 if not reading |
 | `PATCH /clubs/:id/membership` | a member | `{displayName}` (three changes per member, `renames_left`) or `{autoJoin}` |
 | `PATCH` / `DELETE /books/:id` | the host | finish or remove a book |
 
 The app decides what to send. The server stores a rating only from
 someone reading the book, and never works out averages: the app does
 that from the readers it is sent.
+
+### Unread comments
+
+Each reader row has `seen_at`: when that person last opened the book's
+comments. A comment is unread if someone else wrote it after that
+(`unreadFor(bookID, memberID)`; with no `seen_at` yet, after they
+joined the book). It shows up in three places:
+
+- `unread` on each book in `bookFor`, and the total as `unread` in
+  `groupFor`. Zero on a book you are not reading, since its comments
+  are only shown inside the book.
+- `new: true` on each such comment in `threadFor`.
+- The answer to `PUT /books/:id/seen`.
+
+`seen` takes `upTo`, the newest comment the app actually showed, not
+the time of the request, so a comment posted in between stays unread.
+It never moves backwards. Edits do not make a comment unread again.
+
+The first time `seen_at` is added to an existing database, every
+reader starts at "now", so an update does not mark every old comment
+as new.
 
 ## Profile backups
 
@@ -259,7 +281,7 @@ member's own device.
 | Remove a member | the owner |
 | Edit or delete a comment | its author, nobody else |
 | Suggest a book, join reading it | any member |
-| Set progress or a rating | yourself, on a book you are reading |
+| Set progress, a rating, or what you have read | yourself, on a book you are reading |
 | Rename yourself | yourself, three times per group |
 | Finish or remove a book, change the group's rules | the owner |
 | Read or write a profile backup | the signed-in account, its own only |
@@ -363,7 +385,7 @@ install.sh         first run; idempotent
 club/server.mjs    routes top to bottom, in the order a client meets them
 club/backup.mjs    snapshot, verify, prune
 club/accounts.mjs  logins, the non-admin allowlist, lockout
-club/test.mjs      163 checks; run it
+club/test.mjs      174 checks; run it
 web/setup.html     pairing page; tokens filled in at request time
 data/books/        what OPDShelf serves — shared with shelf-novels
 data/club.db       the club; backups beside it in data/backups

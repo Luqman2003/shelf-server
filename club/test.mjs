@@ -470,6 +470,30 @@ const main = async () => {
     const counted = await call(base, "GET", `/clubs/${gid}`, { token: sam });
     check("a book counts its comments", counted.body.finished.find((b) => b.id === bid).comments === 1);
 
+    // --- unread comments -------------------------------------------
+    const anaView = await call(base, "GET", `/clubs/${gid}`, { token: ana });
+    const anaBook = anaView.body.finished.find((b) => b.id === bid);
+    check("someone else's comment is unread", anaBook.unread === 1, JSON.stringify(anaBook.unread));
+    check("the group adds up what is unread", anaView.body.unread === 1, JSON.stringify(anaView.body.unread));
+    check("your own comment is never unread", counted.body.finished.find((b) => b.id === bid).unread === 0);
+    const hostView = await call(base, "GET", `/clubs/${gid}`, { token: host });
+    check("a book you are not reading has nothing unread", hostView.body.finished.find((b) => b.id === bid).unread === 0);
+    const anaThreads = await call(base, "GET", `/clubs/${gid}/threads?book=${bid}`, { token: ana });
+    const firstComment = anaThreads.body.threads[0].comments[0];
+    check("a comment says it is new", firstComment.new === true, JSON.stringify(firstComment));
+    check("your own comment is not new to you", byBook.body.threads[0].comments[0].new === false);
+    const hostSeen = await call(base, "PUT", `/books/${bid}/seen`, { token: host, body: { upTo: Date.now() } });
+    check("marking read needs you to be reading", hostSeen.status === 409, `got ${hostSeen.status}`);
+    const marked = await call(base, "PUT", `/books/${bid}/seen`, { token: ana, body: { upTo: firstComment.createdAt } });
+    check("marking read clears it", marked.status === 200 && marked.body.unread === 0, JSON.stringify(marked.body));
+    const afterMark = await call(base, "GET", `/clubs/${gid}/threads?book=${bid}`, { token: ana });
+    check("a read comment is no longer new", afterMark.body.threads[0].comments[0].new === false);
+    await call(base, "POST", `/threads/${thread.body.thread.id}/comments`, { token: sam, body: { body: "And the keeper." } });
+    const replyUnread = await call(base, "GET", `/clubs/${gid}`, { token: ana });
+    check("a reply after reading is unread", replyUnread.body.unread === 1, JSON.stringify(replyUnread.body.unread));
+    const backwards = await call(base, "PUT", `/books/${bid}/seen`, { token: ana, body: { upTo: 1 } });
+    check("read never goes backwards", backwards.body.unread === 1, JSON.stringify(backwards.body));
+
     const r1 = await call(base, "PATCH", `/clubs/${gid}/membership`, { token: sam, body: { displayName: "Samwise" } });
     check("a member can rename themselves", r1.status === 200 && r1.body.you.displayName === "Samwise" && r1.body.you.renamesLeft === 2);
     await call(base, "PATCH", `/clubs/${gid}/membership`, { token: sam, body: { displayName: "Sam 2" } });
