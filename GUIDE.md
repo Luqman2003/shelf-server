@@ -14,7 +14,7 @@ for installing it.
 | `club/server.mjs` | ~1270 | the whole backend: groups, their books, readers' progress and ratings, invites, comments, profile backups, the pairing page, the login check |
 | `club/accounts.mjs` | ~340 | one login per person: hashing, the allowlist for non-admins, lockout, asking to join |
 | `club/backup.mjs` | ~150 | snapshots of `club.db`, and the retention that keeps them from eating the disk |
-| `club/test.mjs` | ~760 | 174 end-to-end checks against a real server on a throwaway database |
+| `club/test.mjs` | ~790 | 182 end-to-end checks against a real server on a throwaway database |
 | `club/Dockerfile` | 24 | `node:22-alpine`, three files, no dependencies |
 | `Caddyfile` | ~100 | one origin, six routes, one login check |
 | `docker-compose.yml` | ~100 | caddy + opdshelf + club |
@@ -34,7 +34,11 @@ node club/test.mjs
 
 It spawns the real server against a temporary database and drives it
 over HTTP, so what is tested is what a phone would get: status codes,
-tokens, and the refusals. No mocks. A hundred and sixty-three checks, a few seconds.
+tokens, and the refusals. No mocks. A hundred and eighty-two checks, a few seconds.
+
+GitHub Actions runs the same command on Node 22 for every pull request
+and every push to `main` (`.github/workflows/test.yml`), so a red check
+on a PR means this suite failed.
 
 **If you change a route, add a check.** The suite is the only reason
 anyone can touch this file confidently, and it is cheap to extend —
@@ -396,7 +400,7 @@ install.sh         first run; idempotent
 club/server.mjs    routes top to bottom, in the order a client meets them
 club/backup.mjs    snapshot, verify, prune
 club/accounts.mjs  logins, the non-admin allowlist, lockout
-club/test.mjs      174 checks; run it
+club/test.mjs      182 checks; run it
 web/setup.html     pairing page; tokens filled in at request time
 data/books/        what OPDShelf serves — shared with shelf-novels
 data/club.db       the club; backups beside it in data/backups
