@@ -20,10 +20,11 @@
 // careful about.
 
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rm, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 import { startBackups } from "./backup.mjs";
 import { createAccounts, catalogPathAllowed, basicCredentials } from "./accounts.mjs";
@@ -50,6 +51,26 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
 const BACKUP_DIR = process.env.BACKUP_DIR || `${dirname(DB_PATH)}/backups`;
 const BACKUP_KEEP = Number(process.env.BACKUP_KEEP ?? 14);
 const BACKUP_INTERVAL_HOURS = Number(process.env.BACKUP_INTERVAL_HOURS ?? 24);
+
+// Photos and short videos posted in comments. Files on disk beside the
+// database, one folder per group, named by id; the database knows who
+// posted each and where it is used. Backups mirror the folder.
+const MEDIA_DIR = process.env.MEDIA_DIR || `${dirname(DB_PATH)}/media`;
+const MEDIA_MAX_BYTES = Number(process.env.MEDIA_MAX_MB || 25) * 1024 * 1024;
+// A video is kept short on the phone, which trims before it uploads.
+// Said here so the app can tell people the limit this server keeps.
+const MEDIA_MAX_VIDEO_SECONDS = Number(process.env.MEDIA_MAX_VIDEO_SECONDS || 60);
+// All of one group's photos and videos together.
+const MEDIA_MAX_CLUB_BYTES = Number(process.env.MEDIA_MAX_GROUP_MB || 2048) * 1024 * 1024;
+
+// GIFs. Searched and fetched by this server, never by the phones: the
+// people in a group only ever talk to its host. Without a key the GIF
+// button does not appear. The two bases are overridable for the tests,
+// which stand in a fake Giphy rather than calling the real one.
+const GIPHY_API_KEY = (process.env.GIPHY_API_KEY || "").trim();
+const GIPHY_API_BASE = (process.env.GIPHY_API_BASE || "https://api.giphy.com").replace(/\/+$/, "");
+const GIPHY_MEDIA_BASE = (process.env.GIPHY_MEDIA_BASE || "https://media.giphy.com").replace(/\/+$/, "");
+const GIPHY_RATING = process.env.GIPHY_RATING || "pg-13";
 
 // ------------------------------------------------------------- store
 
@@ -192,6 +213,65 @@ const hadSeen = db.prepare("PRAGMA table_info(reader)").all().some((c) => c.name
 addColumn("reader", "seen_at", "INTEGER");
 if (!hadSeen) db.prepare("UPDATE reader SET seen_at = ?").run(Date.now());
 
+// --- Washi: colours, replies, likes, media, reviews, reports ----------
+//
+// A member is a colour now, one of sixteen, instead of a photo. Null
+// means they have not picked one and the app derives one from the name.
+addColumn("member", "color", "INTEGER");
+// A comment can answer another comment in the same thread.
+addColumn("comment", "reply_to", "TEXT");
+// Photos, videos and GIFs on a comment, as JSON: see attachmentsFrom().
+addColumn("comment", "attachments", "TEXT");
+// A review is the rating, the words if there are any, and when. Words
+// can be kept from the group; the rating never is (it is shared the
+// moment you review). Reviewing is separate from the rating the app
+// syncs on its own: only a review counts towards finishing together.
+addColumn("reader", "review", "TEXT");
+addColumn("reader", "share_words", "INTEGER NOT NULL DEFAULT 1");
+addColumn("reader", "reviewed_at", "INTEGER");
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS comment_like (
+    comment_id TEXT NOT NULL REFERENCES comment(id) ON DELETE CASCADE,
+    member_id  TEXT NOT NULL REFERENCES member(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (comment_id, member_id)
+  );
+
+  -- One uploaded photo or video. The file is MEDIA_DIR/<club>/<id>.
+  -- comment_id is set when a comment uses it; one never used within a
+  -- day is swept away.
+  CREATE TABLE IF NOT EXISTS media (
+    id          TEXT PRIMARY KEY,
+    club_id     TEXT NOT NULL REFERENCES club(id) ON DELETE CASCADE,
+    member_id   TEXT NOT NULL,
+    comment_id  TEXT,
+    kind        TEXT NOT NULL,
+    type        TEXT NOT NULL,
+    bytes       INTEGER NOT NULL,
+    width       INTEGER,
+    height      INTEGER,
+    duration    REAL,
+    created_at  INTEGER NOT NULL
+  );
+
+  -- Somebody told the host about somebody. Nothing happens on its own:
+  -- the host reads it and decides.
+  CREATE TABLE IF NOT EXISTS report (
+    id          TEXT PRIMARY KEY,
+    club_id     TEXT NOT NULL REFERENCES club(id) ON DELETE CASCADE,
+    reporter_id TEXT NOT NULL,
+    member_id   TEXT NOT NULL,
+    comment_id  TEXT,
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS like_by_comment ON comment_like(comment_id);
+  CREATE INDEX IF NOT EXISTS media_by_comment ON media(comment_id);
+  CREATE INDEX IF NOT EXISTS report_by_club ON report(club_id);
+`);
+
 // Every one-book club gets its book as a row, with everyone in it
 // reading, and its threads pointed at it.
 for (const club of db.prepare(
@@ -236,17 +316,41 @@ function sameSecret(a, b) {
 }
 
 /// An invite code a person has to read off a screen and type into a
-/// phone. Digits and letters that cannot be confused for each other:
-/// no O/0, no I/1/l.
+/// phone: six letters and numbers that cannot be confused for each
+/// other (no O/0, no I/1/l). 31^6 is close to nine hundred million;
+/// with joining limited to ten tries in ten minutes, and a code good
+/// for a week, guessing one is not a plan.
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 function inviteCode() {
-  const bytes = randomBytes(12);
+  // Rejection sampling, so no letter is likelier than another.
   let out = "";
-  for (let i = 0; i < 12; i++) {
-    if (i === 4 || i === 8) out += "-";
-    out += ALPHABET[bytes[i] % ALPHABET.length];
+  while (out.length < 6) {
+    for (const byte of randomBytes(12)) {
+      if (byte < 248 && out.length < 6) out += ALPHABET[byte % ALPHABET.length];
+    }
   }
   return out;
+}
+
+/// The forms a typed code might match: as typed, without spaces or
+/// dashes, and in the older 12-letter XXXX-XXXX-XXXX shape, which is
+/// what servers issued before codes were six letters long.
+function codeCandidates(raw) {
+  const typed = String(raw ?? "").trim().toUpperCase();
+  const bare = typed.replace(/[\s-]/g, "");
+  const out = new Set([typed, bare]);
+  if (bare.length === 12) out.add(`${bare.slice(0, 4)}-${bare.slice(4, 8)}-${bare.slice(8)}`);
+  return [...out].filter(Boolean);
+}
+
+/// A member's colour: one of the sixteen, or null for "not picked".
+/// Undefined when the request did not say.
+function colorFrom(value) {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > 15) return undefined;
+  return n;
 }
 
 // ---------------------------------------------------------- requests
@@ -525,8 +629,11 @@ async function route(req, res, url) {
     db.prepare("INSERT INTO club (id, name, source_ref, created_at, color) VALUES (?, ?, ?, ?, ?)")
       .run(clubId, name, sourceRef, now(), color);
     db.prepare(
-      "INSERT INTO member (id, club_id, display_name, token_hash, role, joined_at) VALUES (?, ?, ?, ?, ?, ?)"
-    ).run(memberId, clubId, String(body.displayName ?? "Host").trim().slice(0, 40) || "Host", hash(token), "owner", now());
+      "INSERT INTO member (id, club_id, display_name, token_hash, role, joined_at, color) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).run(
+      memberId, clubId, String(body.displayName ?? "Host").trim().slice(0, 40) || "Host", hash(token), "owner", now(),
+      colorFrom(body.memberColor) ?? null
+    );
     if (sourceRef) {
       addBook(clubId, memberId, { sourceRef, title: body.title, author: body.author, coverURL: body.coverURL });
     }
@@ -546,6 +653,10 @@ async function route(req, res, url) {
     const hours = Number(body.expiresInHours ?? 24 * 7);
     const expiresAt = hours > 0 ? now() + hours * 3600_000 : null;
 
+    // "New code" in the group's settings: the old one stops working,
+    // so a code that went somewhere it should not can be taken back.
+    if (body.replace) db.prepare("DELETE FROM invite WHERE club_id = ?").run(me.club_id);
+
     const code = inviteCode();
     db.prepare(
       "INSERT INTO invite (code_hash, club_id, uses_left, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"
@@ -558,16 +669,15 @@ async function route(req, res, url) {
   // --- someone joins -----------------------------------------------
   if (req.method === "POST" && path === "/join") {
     const body = await readJSON(req);
-    const code = String(body.code ?? "").trim().toUpperCase();
+    const codes = codeCandidates(body.code);
     const displayName = String(body.displayName ?? "").trim();
 
     if (tooManyAttempts("join")) return fail(res, 429, "too many attempts, try later");
     if (!displayName) return fail(res, 400, "displayName is required");
     if (displayName.length > 40) return fail(res, 400, "displayName is too long");
 
-    const row = db
-      .prepare("SELECT code_hash, club_id, uses_left, expires_at FROM invite WHERE code_hash = ?")
-      .get(hash(code));
+    const lookup = db.prepare("SELECT code_hash, club_id, uses_left, expires_at FROM invite WHERE code_hash = ?");
+    const row = codes.map((c) => lookup.get(hash(c))).find(Boolean);
     if (!row) return fail(res, 404, "no such invite");
     if (row.expires_at && row.expires_at < now()) return fail(res, 410, "invite expired");
     if (row.uses_left < 1) return fail(res, 410, "invite used up");
@@ -579,8 +689,8 @@ async function route(req, res, url) {
 
     const token = secret();
     db.prepare(
-      "INSERT INTO member (id, club_id, display_name, token_hash, role, joined_at) VALUES (?, ?, ?, ?, ?, ?)"
-    ).run(id(), club.id, displayName, hash(token), "member", now());
+      "INSERT INTO member (id, club_id, display_name, token_hash, role, joined_at, color) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).run(id(), club.id, displayName, hash(token), "member", now(), colorFrom(body.color) ?? null);
     db.prepare("UPDATE invite SET uses_left = uses_left - 1 WHERE code_hash = ?").run(row.code_hash);
 
     // sourceRef comes back on join because it is the first thing the
@@ -621,6 +731,7 @@ async function route(req, res, url) {
       .get(me.club_id).n;
     if (left === 0) {
       db.prepare("DELETE FROM club WHERE id = ?").run(me.club_id);
+      await dropMediaFolder(me.club_id);
     }
 
     return send(res, 200, { left: true, clubDeleted: left === 0 });
@@ -672,7 +783,9 @@ async function route(req, res, url) {
     const text = String(body.body ?? "").trim();
     const anchor = body.anchor;
 
-    if (!text) return fail(res, 400, "a comment needs something in it");
+    const attached = attachmentsFrom(body.attachments, me);
+    if (attached.error) return fail(res, 400, attached.error);
+    if (!text && !attached.items.length) return fail(res, 400, "a comment needs something in it");
     if (text.length > 4000) return fail(res, 400, "that comment is too long");
 
     // Two kinds of place, and a thread needs one of them.
@@ -717,9 +830,11 @@ async function route(req, res, url) {
     db.prepare(
       "INSERT INTO thread (id, club_id, anchor, created_by, created_at, book_id) VALUES (?, ?, ?, ?, ?, ?)"
     ).run(threadID, me.club_id, JSON.stringify(anchor), me.id, now_, bookID);
+    const commentID = id();
     db.prepare(
-      "INSERT INTO comment (id, thread_id, member_id, body, created_at) VALUES (?, ?, ?, ?, ?)"
-    ).run(id(), threadID, me.id, text, now_);
+      "INSERT INTO comment (id, thread_id, member_id, body, created_at, attachments) VALUES (?, ?, ?, ?, ?, ?)"
+    ).run(commentID, threadID, me.id, text, now_, attached.items.length ? JSON.stringify(attached.items) : null);
+    claimMedia(attached.mediaIDs, commentID);
 
     return send(res, 201, { thread: threadFor(threadID, me) });
   }
@@ -752,12 +867,25 @@ async function route(req, res, url) {
 
     const body = await readJSON(req);
     const text = String(body.body ?? "").trim();
-    if (!text) return fail(res, 400, "a reply needs something in it");
+    const attached = attachmentsFrom(body.attachments, me);
+    if (attached.error) return fail(res, 400, attached.error);
+    if (!text && !attached.items.length) return fail(res, 400, "a reply needs something in it");
     if (text.length > 4000) return fail(res, 400, "that reply is too long");
 
+    // Answering one comment in particular, not just the thread. It has
+    // to be in this thread: a reply cannot reach across passages.
+    let replyTo = null;
+    if (body.replyTo) {
+      const parent = db.prepare("SELECT id FROM comment WHERE id = ? AND thread_id = ?").get(String(body.replyTo), thread.id);
+      if (!parent) return fail(res, 404, "no such comment to reply to");
+      replyTo = parent.id;
+    }
+
+    const commentID = id();
     db.prepare(
-      "INSERT INTO comment (id, thread_id, member_id, body, created_at) VALUES (?, ?, ?, ?, ?)"
-    ).run(id(), thread.id, me.id, text, now());
+      "INSERT INTO comment (id, thread_id, member_id, body, created_at, reply_to, attachments) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).run(commentID, thread.id, me.id, text, now(), replyTo, attached.items.length ? JSON.stringify(attached.items) : null);
+    claimMedia(attached.mediaIDs, commentID);
 
     return send(res, 201, { thread: threadFor(thread.id, me) });
   }
@@ -768,14 +896,14 @@ async function route(req, res, url) {
     if (!me) return fail(res, 401, "member token required");
 
     const row = db
-      .prepare("SELECT id, thread_id, member_id FROM comment WHERE id = ?")
+      .prepare("SELECT id, thread_id, member_id, attachments FROM comment WHERE id = ?")
       .get(editMatch[1]);
     if (!row) return fail(res, 404, "no such comment");
     if (row.member_id !== me.id) return fail(res, 403, "that is not yours to edit");
 
     const body = await readJSON(req);
     const text = String(body.body ?? "").trim();
-    if (!text) return fail(res, 400, "a comment needs something in it");
+    if (!text && !row.attachments) return fail(res, 400, "a comment needs something in it");
     if (text.length > 4000) return fail(res, 400, "that comment is too long");
 
     // `edited_at` is kept and handed back, so the app can say a comment
@@ -793,7 +921,7 @@ async function route(req, res, url) {
     if (!me) return fail(res, 401, "member token required");
 
     const row = db
-      .prepare("SELECT id, member_id FROM comment WHERE id = ?")
+      .prepare("SELECT id, member_id, reply_to FROM comment WHERE id = ?")
       .get(deleteMatch[1]);
     if (!row) return fail(res, 404, "no such comment");
     // Your own words only. An owner who could delete anyone's would be
@@ -801,7 +929,11 @@ async function route(req, res, url) {
     // run the server.
     if (row.member_id !== me.id) return fail(res, 403, "that is not yours to delete");
 
+    // Answers to it move up a level rather than going with it: they
+    // are other people's words.
+    db.prepare("UPDATE comment SET reply_to = ? WHERE reply_to = ?").run(row.reply_to ?? null, row.id);
     db.prepare("DELETE FROM comment WHERE id = ?").run(row.id);
+    await sweepMedia();
 
     // A thread is the passage plus what was said about it; with nothing
     // said, there is no thread.
@@ -862,6 +994,7 @@ async function route(req, res, url) {
     if (!me || me.club_id !== clubPatch[1]) return fail(res, 401, "member token required");
     if (me.role !== "owner") return fail(res, 403, "only the host can disband the group");
     db.prepare("DELETE FROM club WHERE id = ?").run(me.club_id);
+    await dropMediaFolder(me.club_id);
     return send(res, 200, { disbanded: true });
   }
 
@@ -884,6 +1017,11 @@ async function route(req, res, url) {
     }
     if (body.autoJoin !== undefined) {
       db.prepare("UPDATE member SET auto_join = ? WHERE id = ?").run(body.autoJoin ? 1 : 0, me.id);
+    }
+    if (body.color !== undefined) {
+      const color = colorFrom(body.color);
+      if (color === undefined) return fail(res, 400, "color is 0 to 15, or null");
+      db.prepare("UPDATE member SET color = ? WHERE id = ?").run(color, me.id);
     }
     return send(res, 200, groupFor(member(req)));
   }
@@ -991,6 +1129,7 @@ async function route(req, res, url) {
     if (req.method === "DELETE") {
       db.prepare("DELETE FROM book WHERE id = ?").run(book.id);
       db.prepare("DELETE FROM thread WHERE book_id = ?").run(book.id);
+      await sweepMedia();
       return send(res, 200, { removed: true });
     }
     const body = await readJSON(req);
@@ -1004,6 +1143,226 @@ async function route(req, res, url) {
     return send(res, 200, { book: bookFor(bookRow(book.id), me) });
   }
 
+  // --- likes ---------------------------------------------------------
+  //
+  // A heart on a comment. Yours to give and take back; everyone sees how
+  // many, and you see whether one of them is yours.
+  const likeMatch = path.match(/^\/comments\/([A-Za-z0-9_-]+)\/like$/);
+  if (likeMatch && (req.method === "PUT" || req.method === "DELETE")) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+    const row = db.prepare(
+      "SELECT c.id FROM comment c JOIN thread t ON t.id = c.thread_id WHERE c.id = ? AND t.club_id = ?"
+    ).get(likeMatch[1], me.club_id);
+    if (!row) return fail(res, 404, "no such comment");
+    if (req.method === "PUT") {
+      db.prepare("INSERT OR IGNORE INTO comment_like (comment_id, member_id, created_at) VALUES (?, ?, ?)").run(row.id, me.id, now());
+    } else {
+      db.prepare("DELETE FROM comment_like WHERE comment_id = ? AND member_id = ?").run(row.id, me.id);
+    }
+    const likes = db.prepare("SELECT COUNT(*) AS n FROM comment_like WHERE comment_id = ?").get(row.id).n;
+    return send(res, 200, { likes, liked: req.method === "PUT" });
+  }
+
+  // --- photos and videos -----------------------------------------------
+  //
+  // Uploaded on their own first, then put on a comment by id, so a slow
+  // upload never holds a comment hostage. The body is the file itself.
+  // What it is comes from its first bytes, not from what the phone says.
+  const uploadMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/media$/);
+  if (req.method === "POST" && uploadMatch) {
+    const me = member(req);
+    if (!me || me.club_id !== uploadMatch[1]) return fail(res, 401, "member token required");
+    if (tooManyAttempts(`media:${me.id}`, 30, 10 * 60 * 1000)) return fail(res, 429, "too many uploads, try later");
+
+    let bytes;
+    try {
+      bytes = await readBody(req, MEDIA_MAX_BYTES);
+    } catch {
+      return fail(res, 413, `photos and videos can be up to ${Math.round(MEDIA_MAX_BYTES / 1048576)} MB`);
+    }
+    const sniffed = sniffMedia(bytes);
+    if (!sniffed) return fail(res, 415, "that is not a photo or a video this server keeps");
+
+    const dimension = (name) => {
+      const v = Number(url.searchParams.get(name));
+      return Number.isFinite(v) && v > 0 && v < 100000 ? Math.round(v) : null;
+    };
+    const seconds = Number(url.searchParams.get("duration"));
+    const duration = Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+    if (sniffed.kind === "video" && duration !== null && duration > MEDIA_MAX_VIDEO_SECONDS + 1) {
+      return fail(res, 413, `videos can be up to ${MEDIA_MAX_VIDEO_SECONDS} seconds`);
+    }
+
+    await sweepMedia();
+    const used = db.prepare("SELECT COALESCE(SUM(bytes), 0) AS n FROM media WHERE club_id = ?").get(me.club_id).n;
+    if (used + bytes.length > MEDIA_MAX_CLUB_BYTES) return fail(res, 507, "this group has no room left for photos and videos");
+
+    const mediaID = id();
+    await mkdir(join(MEDIA_DIR, me.club_id), { recursive: true });
+    await writeFile(join(MEDIA_DIR, me.club_id, mediaID), bytes);
+    db.prepare(
+      `INSERT INTO media (id, club_id, member_id, kind, type, bytes, width, height, duration, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(mediaID, me.club_id, me.id, sniffed.kind, sniffed.type, bytes.length, dimension("width"), dimension("height"), duration, now());
+    return send(res, 201, { media: mediaFor(db.prepare("SELECT * FROM media WHERE id = ?").get(mediaID)) });
+  }
+
+  const mediaMatch = path.match(/^\/media\/([A-Za-z0-9_-]+)$/);
+  if (req.method === "GET" && mediaMatch) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+    const row = db.prepare("SELECT * FROM media WHERE id = ? AND club_id = ?").get(mediaMatch[1], me.club_id);
+    if (!row) return fail(res, 404, "no such photo or video");
+    return serveFile(req, res, join(MEDIA_DIR, row.club_id, row.id), row.type);
+  }
+
+  // --- GIFs, through this server ---------------------------------------
+  //
+  // The search goes from here to Giphy, and so do the pictures: a phone
+  // in the group only ever talks to its host. With no GIPHY_API_KEY the
+  // search answers 404 and the app leaves the GIF button out.
+  const gifSearchMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/gifs$/);
+  if (req.method === "GET" && gifSearchMatch) {
+    const me = member(req);
+    if (!me || me.club_id !== gifSearchMatch[1]) return fail(res, 401, "member token required");
+    if (!GIPHY_API_KEY) return fail(res, 404, "GIFs are off on this server");
+    if (tooManyAttempts(`gifs:${me.id}`, 60, 60 * 1000)) return fail(res, 429, "too many searches, try later");
+
+    const query = String(url.searchParams.get("q") ?? "").trim().slice(0, 50);
+    const offset = Math.min(Math.max(Math.trunc(Number(url.searchParams.get("offset")) || 0), 0), 4999);
+    const params = new URLSearchParams({ api_key: GIPHY_API_KEY, limit: "24", offset: String(offset), rating: GIPHY_RATING });
+    if (query) params.set("q", query);
+    let found;
+    try {
+      const response = await fetch(`${GIPHY_API_BASE}/v1/gifs/${query ? "search" : "trending"}?${params}`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) throw new Error(`giphy said ${response.status}`);
+      found = await response.json();
+    } catch (error) {
+      console.error(`gif search: ${error.message}`);
+      return fail(res, 502, "could not reach Giphy just now");
+    }
+    const gifs = (Array.isArray(found?.data) ? found.data : [])
+      .filter((g) => validGifID(g?.id))
+      .map((g) => {
+        const still = g.images?.fixed_width ?? {};
+        return {
+          id: g.id,
+          title: String(g.title ?? "").slice(0, 140),
+          width: Number(still.width) || 200,
+          height: Number(still.height) || 200,
+        };
+      });
+    const total = Number(found?.pagination?.total_count) || 0;
+    const next = offset + gifs.length < total && gifs.length ? offset + gifs.length : null;
+    return send(res, 200, { gifs, next });
+  }
+
+  const gifMatch = path.match(/^\/gifs\/([A-Za-z0-9]+)$/);
+  if (req.method === "GET" && gifMatch) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+    if (!validGifID(gifMatch[1])) return fail(res, 404, "no such GIF");
+    return proxyGif(res, gifMatch[1]);
+  }
+
+  // --- reviews -----------------------------------------------------------
+  //
+  // Stars and, if you like, words. The stars are the group's to see the
+  // moment you review; the words only if you share them. When everyone
+  // reading the book has reviewed it, it moves to Finished together.
+  const reviewMatch = path.match(/^\/books\/([A-Za-z0-9_-]+)\/review$/);
+  if (reviewMatch && (req.method === "PUT" || req.method === "DELETE")) {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+    const book = bookRow(reviewMatch[1]);
+    if (!book || book.club_id !== me.club_id) return fail(res, 404, "no such book");
+    const reader = db.prepare("SELECT member_id FROM reader WHERE book_id = ? AND member_id = ?").get(book.id, me.id);
+    if (!reader) return fail(res, 409, "join the book first");
+
+    if (req.method === "DELETE") {
+      db.prepare("UPDATE reader SET review = NULL, reviewed_at = NULL, share_words = 1 WHERE book_id = ? AND member_id = ?")
+        .run(book.id, me.id);
+      return send(res, 200, { book: bookFor(bookRow(book.id), me) });
+    }
+
+    const body = await readJSON(req);
+    const n = Number(body.rating);
+    if (!Number.isFinite(n) || n < 0.5 || n > 5) return fail(res, 400, "a review needs a rating from 0.5 to 5");
+    const words = String(body.text ?? "").trim();
+    if (words.length > 8000) return fail(res, 400, "that review is too long");
+    db.prepare(
+      "UPDATE reader SET rating = ?, review = ?, share_words = ?, reviewed_at = ? WHERE book_id = ? AND member_id = ?"
+    ).run(Math.round(n * 2) / 2, words || null, body.shareWords === false ? 0 : 1, now(), book.id, me.id);
+    finishIfEveryoneReviewed(book.id);
+    return send(res, 200, { book: bookFor(bookRow(book.id), me) });
+  }
+
+  // --- telling the host ---------------------------------------------------
+  //
+  // A report goes to the group's host and nowhere else, and does nothing
+  // by itself. The person reported is not told who reported them.
+  const reportsMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/reports$/);
+  if (reportsMatch && req.method === "POST") {
+    const me = member(req);
+    if (!me || me.club_id !== reportsMatch[1]) return fail(res, 401, "member token required");
+    if (tooManyAttempts(`report:${me.id}`, 10, 60 * 60 * 1000)) return fail(res, 429, "too many reports, try later");
+    const body = await readJSON(req);
+    const them = db.prepare("SELECT id FROM member WHERE id = ? AND club_id = ?").get(String(body.memberId ?? ""), me.club_id);
+    if (!them) return fail(res, 404, "no such member");
+    if (them.id === me.id) return fail(res, 400, "you cannot report yourself");
+    let commentID = null;
+    if (body.commentId) {
+      const comment = db.prepare(
+        "SELECT c.id FROM comment c JOIN thread t ON t.id = c.thread_id WHERE c.id = ? AND t.club_id = ? AND c.member_id = ?"
+      ).get(String(body.commentId), me.club_id, them.id);
+      if (!comment) return fail(res, 404, "no such comment");
+      commentID = comment.id;
+    }
+    const note = String(body.note ?? "").trim().slice(0, 1000);
+    const reportID = id();
+    db.prepare(
+      "INSERT INTO report (id, club_id, reporter_id, member_id, comment_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).run(reportID, me.club_id, me.id, them.id, commentID, note, now());
+    return send(res, 201, { reported: true, id: reportID });
+  }
+
+  if (reportsMatch && req.method === "GET") {
+    const me = member(req);
+    if (!me || me.club_id !== reportsMatch[1]) return fail(res, 401, "member token required");
+    if (me.role !== "owner") return fail(res, 403, "only the host sees reports");
+    const rows = db.prepare(
+      `SELECT r.*, m.display_name AS name, m.color AS color, w.display_name AS by_name, c.body AS comment_body
+       FROM report r
+       LEFT JOIN member m ON m.id = r.member_id
+       LEFT JOIN member w ON w.id = r.reporter_id
+       LEFT JOIN comment c ON c.id = r.comment_id
+       WHERE r.club_id = ? ORDER BY r.created_at DESC`
+    ).all(me.club_id);
+    return send(res, 200, {
+      reports: rows.map((r) => ({
+        id: r.id,
+        member: { id: r.member_id, displayName: r.name ?? "Someone who left", color: r.color ?? null },
+        reportedBy: r.by_name ?? "Someone who left",
+        comment: r.comment_id ? { id: r.comment_id, body: r.comment_body ?? null } : null,
+        note: r.note,
+        createdAt: r.created_at,
+      })),
+    });
+  }
+
+  const reportMatch = path.match(/^\/reports\/([A-Za-z0-9_-]+)$/);
+  if (reportMatch && req.method === "DELETE") {
+    const me = member(req);
+    if (!me) return fail(res, 401, "member token required");
+    if (me.role !== "owner") return fail(res, 403, "only the host can dismiss a report");
+    const gone = db.prepare("DELETE FROM report WHERE id = ? AND club_id = ?").run(reportMatch[1], me.club_id).changes;
+    if (!gone) return fail(res, 404, "no such report");
+    return send(res, 200, { dismissed: true });
+  }
+
   // --- the club's roster -------------------------------------------
   const clubMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)$/);
   if (req.method === "GET" && clubMatch) {
@@ -1013,6 +1372,198 @@ async function route(req, res, url) {
   }
 
   return fail(res, 404, "no such endpoint");
+}
+
+// ------------------------------------------------------------- media
+
+/// The raw request body, refusing anything over `limit` bytes.
+async function readBody(req, limit) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error("body too large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+/// What a file is, from its first bytes. Only the kinds a phone makes.
+function sniffMedia(bytes) {
+  if (bytes.length < 12) return null;
+  const ascii = (from, to) => bytes.subarray(from, to).toString("latin1");
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { kind: "photo", type: "image/jpeg" };
+  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return { kind: "photo", type: "image/png" };
+  }
+  if (ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a") return { kind: "photo", type: "image/gif" };
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return { kind: "photo", type: "image/webp" };
+  if (ascii(4, 8) === "ftyp") {
+    const brand = ascii(8, 12);
+    if (["heic", "heix", "hevc", "hevx", "mif1", "msf1", "heis"].includes(brand)) return { kind: "photo", type: "image/heic" };
+    if (brand === "qt  ") return { kind: "video", type: "video/quicktime" };
+    if (["isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "M4V ", "M4VH", "M4VP", "dash"].includes(brand)) {
+      return { kind: "video", type: "video/mp4" };
+    }
+  }
+  return null;
+}
+
+/// A media row as the app sees it. `url` is relative to the club's base.
+function mediaFor(m) {
+  return {
+    id: m.id,
+    kind: m.kind,
+    type: m.type,
+    bytes: m.bytes,
+    width: m.width ?? null,
+    height: m.height ?? null,
+    duration: m.duration ?? null,
+    url: `media/${m.id}`,
+  };
+}
+
+/// Sends a file, honouring a single byte range so a video can be
+/// played from the middle.
+async function serveFile(req, res, file, type) {
+  let size;
+  try {
+    size = (await stat(file)).size;
+  } catch {
+    return fail(res, 404, "that file is gone");
+  }
+  const headers = {
+    "content-type": type,
+    "x-content-type-options": "nosniff",
+    "content-disposition": "inline",
+    "accept-ranges": "bytes",
+    // An id is never reused for different bytes.
+    "cache-control": "private, max-age=31536000, immutable",
+  };
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
+  if (range && (range[1] || range[2])) {
+    let start = range[1] ? Number(range[1]) : size - Number(range[2]);
+    let end = range[1] && range[2] ? Number(range[2]) : size - 1;
+    start = Math.max(start, 0);
+    end = Math.min(end, size - 1);
+    if (start > end) {
+      res.writeHead(416, { "content-range": `bytes */${size}` });
+      return res.end();
+    }
+    res.writeHead(206, { ...headers, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
+    return createReadStream(file, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { ...headers, "content-length": size });
+  createReadStream(file).pipe(res);
+}
+
+/// The photos, videos and GIFs a comment carries, checked. Media must
+/// be your own upload in this group, not yet on another comment; a GIF
+/// is a Giphy id. Four at most.
+function attachmentsFrom(list, me) {
+  if (list === undefined || list === null) return { items: [], mediaIDs: [] };
+  if (!Array.isArray(list)) return { error: "attachments is a list" };
+  if (list.length > 4) return { error: "four attachments at most" };
+  const items = [];
+  const mediaIDs = [];
+  for (const raw of list) {
+    const kind = String(raw?.kind ?? "");
+    if (kind === "gif") {
+      if (!validGifID(raw.id)) return { error: "that is not a GIF" };
+      const size = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.min(Math.round(Number(v)), 4000) : null);
+      items.push({ kind: "gif", id: String(raw.id), width: size(raw.width), height: size(raw.height) });
+    } else if (kind === "photo" || kind === "video") {
+      const row = db.prepare("SELECT id, kind FROM media WHERE id = ? AND club_id = ? AND member_id = ? AND comment_id IS NULL")
+        .get(String(raw.id ?? ""), me.club_id, me.id);
+      if (!row || row.kind !== kind) return { error: "upload the photo or video first" };
+      if (mediaIDs.includes(row.id)) return { error: "the same file twice" };
+      items.push({ kind, id: row.id });
+      mediaIDs.push(row.id);
+    } else {
+      return { error: "an attachment is a photo, a video or a GIF" };
+    }
+  }
+  return { items, mediaIDs };
+}
+
+function claimMedia(mediaIDs, commentID) {
+  for (const mediaID of mediaIDs) db.prepare("UPDATE media SET comment_id = ? WHERE id = ?").run(commentID, mediaID);
+}
+
+/// The attachments on a comment, with what the app needs to lay them
+/// out before they load.
+function attachmentsOf(json) {
+  if (!json) return [];
+  let items;
+  try {
+    items = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  return items.flatMap((item) => {
+    if (item.kind === "gif") return [{ kind: "gif", id: item.id, width: item.width, height: item.height, url: `gifs/${item.id}` }];
+    const row = db.prepare("SELECT * FROM media WHERE id = ?").get(item.id);
+    return row ? [mediaFor(row)] : [];
+  });
+}
+
+/// Deletes uploads nobody used within a day, and the files of comments
+/// that are gone.
+async function sweepMedia() {
+  const doomed = db.prepare(
+    `SELECT id, club_id FROM media
+     WHERE (comment_id IS NULL AND created_at < ?)
+        OR (comment_id IS NOT NULL AND comment_id NOT IN (SELECT id FROM comment))`
+  ).all(now() - 86_400_000);
+  for (const m of doomed) {
+    await rm(join(MEDIA_DIR, m.club_id, m.id), { force: true }).catch(() => {});
+    db.prepare("DELETE FROM media WHERE id = ?").run(m.id);
+  }
+}
+
+async function dropMediaFolder(clubID) {
+  if (!/^[A-Za-z0-9_-]+$/.test(clubID)) return;
+  await rm(join(MEDIA_DIR, clubID), { recursive: true, force: true }).catch(() => {});
+}
+
+// --------------------------------------------------------------- gifs
+
+const validGifID = (value) => typeof value === "string" && /^[A-Za-z0-9]{4,40}$/.test(value);
+
+/// Fetches a GIF from Giphy's media host and hands it on. The 200-pixel
+/// wide rendition: small enough for a comment, and every GIF has one.
+async function proxyGif(res, gifID) {
+  let upstream;
+  try {
+    upstream = await fetch(`${GIPHY_MEDIA_BASE}/media/${gifID}/200w.gif`, { signal: AbortSignal.timeout(10000) });
+  } catch {
+    return fail(res, 502, "could not reach Giphy just now");
+  }
+  if (!upstream.ok) return fail(res, upstream.status === 404 ? 404 : 502, "Giphy does not have that GIF");
+  const bytes = Buffer.from(await upstream.arrayBuffer());
+  if (bytes.length > 12 * 1024 * 1024 || !(bytes.subarray(0, 3).toString("latin1") === "GIF")) {
+    return fail(res, 502, "Giphy sent something that is not a GIF");
+  }
+  res.writeHead(200, {
+    "content-type": "image/gif",
+    "content-length": bytes.length,
+    "x-content-type-options": "nosniff",
+    "cache-control": "private, max-age=604800",
+  });
+  res.end(bytes);
+}
+
+/// When everyone reading an open book has reviewed it, the group has
+/// finished it together.
+function finishIfEveryoneReviewed(bookID) {
+  const book = bookRow(bookID);
+  if (!book || book.status !== "open") return;
+  const { readers, reviewed } = db.prepare(
+    "SELECT COUNT(*) AS readers, COUNT(reviewed_at) AS reviewed FROM reader WHERE book_id = ?"
+  ).get(bookID);
+  if (readers > 0 && reviewed === readers) {
+    db.prepare("UPDATE book SET status = 'finished', finished_at = ?, expires_at = NULL WHERE id = ?").run(now(), bookID);
+  }
 }
 
 // ------------------------------------------------------------ groups
@@ -1080,7 +1631,8 @@ function bookFor(b, me) {
   const club = db.prepare("SELECT show_suggester FROM club WHERE id = ?").get(b.club_id);
   const readers = db
     .prepare(
-      `SELECT r.member_id, r.progress, r.rating, m.display_name FROM reader r JOIN member m ON m.id = r.member_id
+      `SELECT r.member_id, r.progress, r.rating, r.review, r.share_words, r.reviewed_at, m.display_name, m.color
+       FROM reader r JOIN member m ON m.id = r.member_id
        WHERE r.book_id = ? ORDER BY r.joined_at`
     )
     .all(b.id);
@@ -1108,10 +1660,18 @@ function bookFor(b, me) {
     readers: readers.map((r) => ({
       memberId: r.member_id,
       displayName: r.display_name,
+      color: r.color ?? null,
       progress: r.progress,
       rating: r.rating ?? null,
       isYou: r.member_id === me.id,
+      // A review: the rating is always the group's to see; the words
+      // only when they were shared, though you always see your own.
+      reviewed: r.reviewed_at !== null && r.reviewed_at !== undefined,
+      reviewedAt: r.reviewed_at ?? null,
+      review: r.share_words || r.member_id === me.id ? r.review ?? null : null,
+      sharesWords: Boolean(r.share_words),
     })),
+    reviewed: readers.filter((r) => r.reviewed_at !== null && r.reviewed_at !== undefined).length,
   };
 }
 
@@ -1119,9 +1679,9 @@ function bookFor(b, me) {
 function groupFor(me) {
   sweep(me.club_id);
   const club = db.prepare("SELECT * FROM club WHERE id = ?").get(me.club_id);
-  const self = db.prepare("SELECT display_name, role, renames_left, auto_join FROM member WHERE id = ?").get(me.id);
+  const self = db.prepare("SELECT display_name, role, renames_left, auto_join, color FROM member WHERE id = ?").get(me.id);
   const members = db
-    .prepare("SELECT id, display_name, role, joined_at FROM member WHERE club_id = ? ORDER BY joined_at")
+    .prepare("SELECT id, display_name, role, joined_at, color FROM member WHERE club_id = ? ORDER BY joined_at")
     .all(me.club_id);
   const books = db
     .prepare("SELECT * FROM book WHERE club_id = ? ORDER BY COALESCE(finished_at, created_at) DESC")
@@ -1143,6 +1703,7 @@ function groupFor(me) {
       role: self.role,
       renamesLeft: self.renames_left,
       autoJoin: Boolean(self.auto_join),
+      color: self.color ?? null,
     },
     // The id is in here so the owner has something to remove a member
     // *by*. It is scoped to this club and means nothing outside it:
@@ -1153,12 +1714,30 @@ function groupFor(me) {
       displayName: m.display_name,
       role: m.role,
       joinedAt: m.joined_at,
+      color: m.color ?? null,
       isYou: m.id === me.id,
     })),
     books: books.filter((b) => b.status === "open"),
     finished: books.filter((b) => b.status === "finished"),
     // Across every book, for the badge on the group's row.
     unread: books.reduce((n, b) => n + b.unread, 0),
+    // Reports waiting for the host. Only the host is told there are any.
+    reports: self.role === "owner"
+      ? db.prepare("SELECT COUNT(*) AS n FROM report WHERE club_id = ?").get(me.club_id).n
+      : 0,
+    // What this server can do, so an app newer than it leaves out what
+    // it cannot. A server without this field predates all of them.
+    features: {
+      colors: true,
+      replies: true,
+      likes: true,
+      media: true,
+      gifs: Boolean(GIPHY_API_KEY),
+      reviews: true,
+      reports: true,
+      maxUploadMB: Math.round(MEDIA_MAX_BYTES / 1048576),
+      maxVideoSeconds: MEDIA_MAX_VIDEO_SECONDS,
+    },
   };
 }
 
@@ -1181,11 +1760,13 @@ function threadFor(threadID, me) {
 
   const comments = db
     .prepare(
-      `SELECT c.id, c.body, c.created_at, c.edited_at, c.member_id, m.display_name
+      `SELECT c.id, c.body, c.created_at, c.edited_at, c.member_id, c.reply_to, c.attachments, m.display_name, m.color,
+              (SELECT COUNT(*) FROM comment_like l WHERE l.comment_id = c.id) AS likes,
+              (SELECT COUNT(*) FROM comment_like l WHERE l.comment_id = c.id AND l.member_id = ?) AS liked
        FROM comment c LEFT JOIN member m ON m.id = c.member_id
        WHERE c.thread_id = ? ORDER BY c.created_at`
     )
-    .all(threadID);
+    .all(me?.id ?? "", threadID);
 
   let anchor = {};
   try {
@@ -1209,6 +1790,14 @@ function threadFor(threadID, me) {
       new: since !== null && c.member_id !== me.id && c.created_at > since,
       // A member who has left keeps their words and loses their name.
       author: c.display_name ?? "Someone who left",
+      // Who, within this group only: what the app mutes by. Null once
+      // they have left.
+      authorId: c.display_name === null || c.display_name === undefined ? null : c.member_id,
+      color: c.color ?? null,
+      replyTo: c.reply_to ?? null,
+      likes: c.likes,
+      liked: Boolean(c.liked),
+      attachments: attachmentsOf(c.attachments),
     })),
   };
 }
@@ -1280,6 +1869,7 @@ server.listen(PORT, HOST, () => {
   console.log(`club service on http://${HOST}:${PORT}`);
   console.log(`  db: ${DB_PATH}`);
   console.log(`  admin credential: ${ADMIN_PASSWORD ? "set" : "MISSING — nobody can sign in or manage accounts"}`);
+  console.log(`  media: ${MEDIA_DIR}; GIFs: ${GIPHY_API_KEY ? "on" : "off (no GIPHY_API_KEY)"}`);
 
   // After the listen, so a slow first snapshot cannot delay the port
   // coming up and fail the health check.
@@ -1287,5 +1877,9 @@ server.listen(PORT, HOST, () => {
     dir: BACKUP_DIR,
     keep: BACKUP_KEEP,
     intervalHours: BACKUP_INTERVAL_HOURS,
+    mediaDir: MEDIA_DIR,
   });
+
+  // Uploads nobody put on a comment, cleared once an hour.
+  setInterval(() => sweepMedia().catch((error) => console.error(`media sweep: ${error.message}`)), 3600_000).unref();
 });
