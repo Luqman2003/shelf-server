@@ -542,6 +542,30 @@ const main = async () => {
         lState.body.features?.leaversForgotten === true && lState.body.features?.invitePreview === true,
         JSON.stringify(lState.body.features)
       );
+
+      // --- removing somebody retires the codes they could reuse ------
+      const shared = await call(base, "POST", `/clubs/${lID}/invites`, { token: lTok, body: { uses: 5 } });
+      const stays = await call(base, "POST", "/join", { body: { code: shared.body.code, displayName: "Stays" } });
+      const goes = await call(base, "POST", "/join", { body: { code: shared.body.code, displayName: "Goes" } });
+      check("two join on one code", stays.status === 201 && goes.status === 201,
+        `got ${stays.status} and ${goes.status}`);
+      const lRoster = await call(base, "GET", `/clubs/${lID}`, { token: lTok });
+      const goesRow = lRoster.body.members.find((m) => m.displayName === "Goes");
+      const kicked = await call(base, "DELETE", `/clubs/${lID}/members/${goesRow.id}`, { token: lTok });
+      check("the host removes one of them", kicked.status === 200, `got ${kicked.status}`);
+
+      const comeBack = await call(base, "POST", "/join", { body: { code: shared.body.code, displayName: "Goes again" } });
+      check("the code they joined with no longer works", comeBack.status === 404, `got ${comeBack.status}`);
+      const stillIn = await call(base, "GET", "/me", { token: stays.body.token });
+      check("whoever joined on it before stays in", stillIn.status === 200, `got ${stillIn.status}`);
+      const fresh = await call(base, "POST", `/clubs/${lID}/invites`, { token: lTok, body: { uses: 5 } });
+      const newcomer = await call(base, "POST", "/join", { body: { code: fresh.body.code, displayName: "Newcomer" } });
+      check("a new code works", newcomer.status === 201, `got ${newcomer.status}`);
+      check(
+        "and the server says it retires codes",
+        lRoster.body.features?.removalRetiresInvites === true,
+        JSON.stringify(lRoster.body.features)
+      );
     }
 
     // --- backups ---------------------------------------------------

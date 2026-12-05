@@ -820,6 +820,13 @@ async function route(req, res, url) {
     await forgetMember({ id: them.id, club_id: me.club_id });
     db.prepare("DELETE FROM member WHERE id = ?").run(them.id);
 
+    // Whoever was removed still knows the code they joined with, and
+    // nothing ties a new member to an old one, so that code has to go
+    // or they could walk straight back in under another name. Every
+    // code goes: the host makes a fresh one for anybody still to join,
+    // as the app's "Remove from group?" says. Members already in stay.
+    db.prepare("DELETE FROM invite WHERE club_id = ?").run(me.club_id);
+
     return send(res, 200, { removed: true, displayName: them.display_name });
   }
 
@@ -1823,6 +1830,9 @@ function groupFor(me) {
       // Leaving or being removed takes that member's comments with
       // them. Before this, their words stayed under "Someone who left".
       leaversForgotten: true,
+      // Removing a member retires every invite code the group has, so
+      // the one they joined with cannot bring them back.
+      removalRetiresInvites: true,
       // POST /join/preview: the group an invite is for, unused.
       invitePreview: true,
       maxUploadMB: Math.round(MEDIA_MAX_BYTES / 1048576),
