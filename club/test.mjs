@@ -8,7 +8,7 @@
 //   node club/test.mjs
 
 import { spawn } from "node:child_process";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { mkdtemp, rm, readdir, mkdir, writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -50,6 +50,32 @@ async function call(base, method, path, { token, body, auth, headers: extra } = 
     json = JSON.parse(text);
   } catch {}
   return { status: res.status, body: json };
+}
+
+/// Sends a body on a connection of its own, answered with the status or
+/// "reset". For a body the server refuses part-way through: it answers
+/// and closes before the rest arrives, and a reset connection left in
+/// fetch's pool would fail the next test's request instead.
+function sendAlone(base, method, path, auth, text) {
+  return new Promise((resolve) => {
+    const url = new URL(base + path);
+    const req = request(
+      {
+        host: url.hostname,
+        port: url.port,
+        path: url.pathname,
+        method,
+        agent: false,
+        headers: { "content-type": "application/json", authorization: auth },
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      }
+    );
+    req.on("error", () => resolve("reset"));
+    req.end(text);
+  });
 }
 
 /// Sends raw bytes, the way the app uploads a photo.
@@ -978,6 +1004,21 @@ const main = async () => {
     check("a backup needs a login", anonBack.status === 401, `got ${anonBack.status}`);
     const notObject = await call(base, "PUT", "/accounts/me/profile", { auth: brother, body: { profile: [1, 2] } });
     check("a backup must be an object", notObject.status === 400, `got ${notObject.status}`);
+
+    // A long Backlog: four hundred titles of about two and a half
+    // kilobytes each, over the old 512 KB limit and well under the new.
+    const entry = { id: "urn:x", title: "A title", summary: "b".repeat(2400) };
+    const backlog = Array.from({ length: 400 }, (_, i) => ({ id: `t${i}`, entry: { ...entry, id: `urn:${i}` } }));
+    const big = await call(base, "PUT", "/accounts/me/profile", { auth: brother, body: { profile: { name: "Bro", ratings: {}, backlog } } });
+    check("a backup with a long Backlog is taken", big.status === 200, `got ${big.status}`);
+    const bigBack = await call(base, "GET", "/accounts/me/profile", { auth: brother });
+    check("the long Backlog comes back whole", bigBack.body.profile?.backlog?.length === 400, `got ${bigBack.body.profile?.backlog?.length}`);
+    const huge = await sendAlone(base, "PUT", "/accounts/me/profile", brother,
+      JSON.stringify({ profile: { name: "Bro", ratings: {}, pad: "x".repeat(5 * 1024 * 1024) } }));
+    check("a backup over 4 MB is refused", huge === 400 || huge === "reset", `got ${huge}`);
+    const kept = await call(base, "GET", "/accounts/me/profile", { auth: brother });
+    check("a refused backup leaves the last one", kept.body.profile?.backlog?.length === 400, `got ${kept.status}`);
+    await call(base, "PUT", "/accounts/me/profile", { auth: brother, body: { profile } });
 
     const brotherLists = await call(base, "GET", "/accounts", { auth: brother });
     check("an account cannot see the others", brotherLists.status === 403, `got ${brotherLists.status}`);

@@ -56,6 +56,9 @@ const BACKUP_INTERVAL_HOURS = Number(process.env.BACKUP_INTERVAL_HOURS ?? 24);
 // database, one folder per group, named by id; the database knows who
 // posted each and where it is used. Backups mirror the folder.
 const MEDIA_DIR = process.env.MEDIA_DIR || `${dirname(DB_PATH)}/media`;
+/// The largest profile backup taken: name, colour, ratings, reviews and
+/// the Backlog.
+const PROFILE_MAX_BYTES = 4 * 1024 * 1024;
 const MEDIA_MAX_BYTES = Number(process.env.MEDIA_MAX_MB || 25) * 1024 * 1024;
 // A video is kept short on the phone, which trims before it uploads.
 // Said here so the app can tell people the limit this server keeps.
@@ -543,7 +546,10 @@ async function route(req, res, url) {
       if (!row) return fail(res, 404, "no backup yet");
       return send(res, 200, { profile: JSON.parse(row.body), updatedAt: row.updated_at });
     }
-    const body = await readJSON(req, 512 * 1024);
+    // Room for the Backlog the profile carries: each title is the
+    // catalog's whole entry, a couple of kilobytes, and a reading list
+    // can run to hundreds.
+    const body = await readJSON(req, PROFILE_MAX_BYTES);
     if (!body.profile || typeof body.profile !== "object" || Array.isArray(body.profile)) {
       return fail(res, 400, "profile must be an object");
     }
