@@ -343,6 +343,17 @@ function codeCandidates(raw) {
   return [...out].filter(Boolean);
 }
 
+/// The invite a typed code names, if it can still be used:
+/// `{ row }`, or `{ status, error }` saying why not.
+function findInvite(raw) {
+  const lookup = db.prepare("SELECT code_hash, club_id, uses_left, expires_at FROM invite WHERE code_hash = ?");
+  const row = codeCandidates(raw).map((c) => lookup.get(hash(c))).find(Boolean);
+  if (!row) return { status: 404, error: "no such invite" };
+  if (row.expires_at && row.expires_at < now()) return { status: 410, error: "invite expired" };
+  if (row.uses_left < 1) return { status: 410, error: "invite used up" };
+  return { row };
+}
+
 /// A member's colour: one of the sixteen, or null for "not picked".
 /// Undefined when the request did not say.
 function colorFrom(value) {
@@ -412,7 +423,7 @@ function member(req) {
 }
 
 // Joining is the one unauthenticated write, so it is the one worth
-// slowing down: a code is 12 characters from a 31-letter alphabet, and
+// slowing down: a code is 6 characters from a 31-letter alphabet, and
 // without a limit a patient script could work through them.
 const attempts = new Map();
 function tooManyAttempts(key, max = 10, windowMs = 10 * 60 * 1000) {
@@ -421,6 +432,21 @@ function tooManyAttempts(key, max = 10, windowMs = 10 * 60 * 1000) {
   recent.push(now());
   attempts.set(key, recent);
   return recent.length > max;
+}
+
+// For codes only the misses count: a guesser produces nothing else, and
+// a host who invites a dozen people in one evening should not find the
+// last few locked out. Looking at an invite and using one share the
+// budget, so switching between them buys a guesser nothing.
+const misses = new Map();
+function tooManyMisses(key, max = 10, windowMs = 10 * 60 * 1000) {
+  const cutoff = now() - windowMs;
+  const recent = (misses.get(key) ?? []).filter((t) => t > cutoff);
+  misses.set(key, recent);
+  return recent.length >= max;
+}
+function missed(key) {
+  misses.set(key, [...(misses.get(key) ?? []), now()]);
 }
 
 // ------------------------------------------------------------ routes
@@ -666,21 +692,44 @@ async function route(req, res, url) {
     return send(res, 201, { code, uses, expiresAt });
   }
 
+  // --- what an invite is for, before it is used ---------------------
+  //
+  // The join screen shows the group's name, colour, host and size, so
+  // the person can see it is the group they meant before they appear in
+  // it. Nothing is used up. It answers the same question joining does
+  // (is this a code?), so it shares joining's limit on wrong guesses.
+  if (req.method === "POST" && path === "/join/preview") {
+    const body = await readJSON(req);
+    if (tooManyMisses("join")) return fail(res, 429, "too many attempts, try later");
+    const found = findInvite(body.code);
+    if (found.status === 404) missed("join");
+    if (found.error) return fail(res, found.status, found.error);
+    const club = db.prepare("SELECT id, name, color FROM club WHERE id = ?").get(found.row.club_id);
+    if (!club) return fail(res, 404, "club is gone");
+    const host = db
+      .prepare("SELECT display_name FROM member WHERE club_id = ? AND role = 'owner' ORDER BY joined_at LIMIT 1")
+      .get(club.id);
+    const members = db.prepare("SELECT COUNT(*) AS n FROM member WHERE club_id = ?").get(club.id).n;
+    return send(res, 200, {
+      club: { name: club.name, color: club.color },
+      host: host?.display_name ?? null,
+      members,
+    });
+  }
+
   // --- someone joins -----------------------------------------------
   if (req.method === "POST" && path === "/join") {
     const body = await readJSON(req);
-    const codes = codeCandidates(body.code);
     const displayName = String(body.displayName ?? "").trim();
 
-    if (tooManyAttempts("join")) return fail(res, 429, "too many attempts, try later");
+    if (tooManyMisses("join")) return fail(res, 429, "too many attempts, try later");
     if (!displayName) return fail(res, 400, "displayName is required");
     if (displayName.length > 40) return fail(res, 400, "displayName is too long");
 
-    const lookup = db.prepare("SELECT code_hash, club_id, uses_left, expires_at FROM invite WHERE code_hash = ?");
-    const row = codes.map((c) => lookup.get(hash(c))).find(Boolean);
-    if (!row) return fail(res, 404, "no such invite");
-    if (row.expires_at && row.expires_at < now()) return fail(res, 410, "invite expired");
-    if (row.uses_left < 1) return fail(res, 410, "invite used up");
+    const found = findInvite(body.code);
+    if (found.status === 404) missed("join");
+    if (found.error) return fail(res, found.status, found.error);
+    const row = found.row;
 
     const club = db
       .prepare("SELECT id, name, source_ref FROM club WHERE id = ?")
@@ -722,6 +771,8 @@ async function route(req, res, url) {
       }
     }
 
+    // Their words go with them, as the app tells them before they leave.
+    await forgetMember(me);
     db.prepare("DELETE FROM member WHERE id = ?").run(me.id);
 
     // The last person out takes the club with them, rather than
@@ -760,13 +811,13 @@ async function route(req, res, url) {
       .get(removeMatch[2], me.club_id);
     if (!them) return fail(res, 404, "no such member");
 
-    // Their words stay. The thread is the club's, and deleting a
-    // member's side of a conversation would leave the other half
-    // answering nobody — `threadFor` already renders an author with no
-    // member row as "Someone who left", which is now also true.
+    // Their words go with them, the same as when someone leaves: the
+    // app says so before the host confirms. Answers others wrote to
+    // them stay (see forgetMember).
     //
     // Their token stops working the moment this row is gone, because
     // every authenticated route looks the member up by it.
+    await forgetMember({ id: them.id, club_id: me.club_id });
     db.prepare("DELETE FROM member WHERE id = ?").run(them.id);
 
     return send(res, 200, { removed: true, displayName: them.display_name });
@@ -1521,6 +1572,40 @@ async function sweepMedia() {
   }
 }
 
+/// What someone takes with them when they leave a group or are removed
+/// from it: their comments, their likes and their photos and videos,
+/// in this group only (a member row is one person in one group). The
+/// app tells them, and the host, before either happens.
+///
+/// Answers other people wrote to their comments are other people's
+/// words, so they stay, moved up to whatever the removed comment was
+/// itself answering, the way deleting a single comment moves them. A
+/// thread left with nothing said in it goes, and so do reports about
+/// them: there is nobody left for the host to act on.
+async function forgetMember(who) {
+  const theirs = new Map(
+    db.prepare("SELECT id, reply_to FROM comment WHERE member_id = ?").all(who.id)
+      .map((c) => [c.id, c.reply_to ?? null])
+  );
+  // The first comment up the chain that is not one of theirs.
+  const survivor = (commentID) => {
+    let at = commentID;
+    for (let hops = 0; at && theirs.has(at) && hops < 1000; hops++) at = theirs.get(at);
+    return at && !theirs.has(at) ? at : null;
+  };
+  const move = db.prepare("UPDATE comment SET reply_to = ? WHERE reply_to = ? AND member_id != ?");
+  for (const commentID of theirs.keys()) move.run(survivor(commentID), commentID, who.id);
+  db.prepare("DELETE FROM comment WHERE member_id = ?").run(who.id);
+  db.prepare("DELETE FROM comment_like WHERE member_id = ?").run(who.id);
+
+  for (const m of db.prepare("SELECT id, club_id FROM media WHERE member_id = ?").all(who.id)) {
+    await rm(join(MEDIA_DIR, m.club_id, m.id), { force: true }).catch(() => {});
+  }
+  db.prepare("DELETE FROM media WHERE member_id = ?").run(who.id);
+  db.exec("DELETE FROM thread WHERE id NOT IN (SELECT thread_id FROM comment)");
+  db.prepare("DELETE FROM report WHERE member_id = ? AND club_id = ?").run(who.id, who.club_id);
+}
+
 async function dropMediaFolder(clubID) {
   if (!/^[A-Za-z0-9_-]+$/.test(clubID)) return;
   await rm(join(MEDIA_DIR, clubID), { recursive: true, force: true }).catch(() => {});
@@ -1735,6 +1820,11 @@ function groupFor(me) {
       gifs: Boolean(GIPHY_API_KEY),
       reviews: true,
       reports: true,
+      // Leaving or being removed takes that member's comments with
+      // them. Before this, their words stayed under "Someone who left".
+      leaversForgotten: true,
+      // POST /join/preview: the group an invite is for, unused.
+      invitePreview: true,
       maxUploadMB: Math.round(MEDIA_MAX_BYTES / 1048576),
       maxVideoSeconds: MEDIA_MAX_VIDEO_SECONDS,
     },

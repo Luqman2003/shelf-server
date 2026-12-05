@@ -423,6 +423,21 @@ const main = async () => {
     check("removing somebody who is not there is a 404", ghostRemove.status === 404,
       `got ${ghostRemove.status}`);
 
+    // Before they go: they like the owner's comment, the owner answers
+    // theirs, and they start a thread of their own.
+    await call(base, "PUT", `/comments/${ownComment.id}/like`, { token: second.body.token });
+    const answer = await call(base, "POST", `/threads/${editThread}/comments`, {
+      token: ownerToken,
+      body: { body: "Fair, I see it now.", replyTo: secondComment.id },
+    });
+    check("the owner can answer them", answer.status === 201, `got ${answer.status}`);
+    const answerID = answer.body.thread.comments.find((c) => c.body === "Fair, I see it now.")?.id;
+    const theirThread = await call(base, "POST", `/clubs/${clubId}/threads`, {
+      token: second.body.token,
+      body: { anchor: { href: "ch2.xhtml", exact: "a passage only Second cared about" }, body: "Anyone else?" },
+    });
+    check("they can start a thread", theirThread.status === 201, `got ${theirThread.status}`);
+
     const removed = await call(base, "DELETE", `/clubs/${clubId}/members/${secondRow.id}`, {
       token: ownerToken,
     });
@@ -436,15 +451,98 @@ const main = async () => {
     const afterRemoval = await call(base, "GET", `/clubs/${clubId}/threads`, { token: ownerToken });
     const survived = afterRemoval.body.threads.find((t) => t.id === editThread);
     check(
-      "their words stay in the thread",
-      survived.comments.length === 2,
+      "their words go with them",
+      survived.comments.length === 2 && !survived.comments.some((c) => c.id === secondComment.id),
       JSON.stringify(survived.comments.map((c) => c.author))
     );
     check(
-      "but their name goes with them",
-      survived.comments.some((c) => c.author === "Someone who left"),
+      "nothing is left under 'Someone who left'",
+      !survived.comments.some((c) => c.author === "Someone who left"),
       JSON.stringify(survived.comments.map((c) => c.author))
     );
+    const keptAnswer = survived.comments.find((c) => c.id === answerID);
+    check(
+      "an answer to them stays, answering nothing",
+      keptAnswer && keptAnswer.replyTo === null,
+      JSON.stringify(keptAnswer)
+    );
+    check(
+      "their likes go too",
+      survived.comments.find((c) => c.id === ownComment.id)?.likes === 0,
+      JSON.stringify(survived.comments.find((c) => c.id === ownComment.id))
+    );
+    check(
+      "a thread only they spoke in goes",
+      !afterRemoval.body.threads.some((t) => t.id === theirThread.body.thread?.id),
+      JSON.stringify(afterRemoval.body.threads.map((t) => t.id))
+    );
+
+    {
+      // --- an invite can be looked at before it is used ----------------
+      const lc = await call(base, "POST", "/clubs", {
+        auth: basic,
+        body: { name: "Leavers", displayName: "Hostess", color: 5 },
+      });
+      const lTok = lc.body.token;
+      const lID = lc.body.club.id;
+      const inv = await call(base, "POST", `/clubs/${lID}/invites`, { token: lTok, body: { uses: 1 } });
+
+      const peek = await call(base, "POST", "/join/preview", { body: { code: inv.body.code.toLowerCase() } });
+      check("an invite can be looked at first", peek.status === 200, `got ${peek.status}`);
+      check(
+        "it says which group, whose and how big",
+        peek.body.club?.name === "Leavers" && peek.body.club?.color === 5
+          && peek.body.host === "Hostess" && peek.body.members === 1,
+        JSON.stringify(peek.body)
+      );
+      check(
+        "and nothing a stranger could use",
+        peek.body.club?.id === undefined && !JSON.stringify(peek.body).includes(lTok),
+        JSON.stringify(peek.body)
+      );
+      const peekBad = await call(base, "POST", "/join/preview", { body: { code: "ZZZZZZ" } });
+      check("looking at an unknown code is a 404", peekBad.status === 404, `got ${peekBad.status}`);
+
+      const goer = await call(base, "POST", "/join", { body: { code: inv.body.code, displayName: "Goer" } });
+      check("looking used nothing up: the one-use code still joins", goer.status === 201, `got ${goer.status}`);
+      const peekSpent = await call(base, "POST", "/join/preview", { body: { code: inv.body.code } });
+      check("looking at a used-up code is a 410", peekSpent.status === 410, `got ${peekSpent.status}`);
+
+      // --- leaving takes your words with you -------------------------
+      const said = await call(base, "POST", `/clubs/${lID}/threads`, {
+        token: lTok,
+        body: { anchor: { exact: "It is a truth universally acknowledged" }, body: "Best opening line." },
+      });
+      const hostSaid = said.body.thread.comments[0].id;
+      const goerSaid = await call(base, "POST", `/threads/${said.body.thread.id}/comments`, {
+        token: goer.body.token,
+        body: { body: "Agreed, and the last line too.", replyTo: hostSaid },
+      });
+      check("the leaver can reply", goerSaid.status === 201, `got ${goerSaid.status}`);
+      await call(base, "PUT", `/comments/${hostSaid}/like`, { token: goer.body.token });
+      const goerPhoto = await upload(base, `/clubs/${lID}/media`, goer.body.token, JPEG);
+      check("the leaver can upload a photo", goerPhoto.status === 201, `got ${goerPhoto.status}`);
+
+      const goerLeaves = await call(base, "DELETE", `/clubs/${lID}/membership`, { token: goer.body.token });
+      check("a member can leave after talking", goerLeaves.status === 200, `got ${goerLeaves.status}`);
+      const lAfter = await call(base, "GET", `/clubs/${lID}/threads`, { token: lTok });
+      const lThread = lAfter.body.threads.find((t) => t.id === said.body.thread.id);
+      check(
+        "leaving takes your comments",
+        lThread?.comments.length === 1 && lThread.comments[0].id === hostSaid,
+        JSON.stringify(lThread?.comments)
+      );
+      check("and your likes", lThread?.comments[0].likes === 0, JSON.stringify(lThread?.comments[0]));
+      const photoGone = await call(base, "GET", `/media/${goerPhoto.body.media?.id}`, { token: lTok });
+      check("and your photos", photoGone.status === 404, `got ${photoGone.status}`);
+
+      const lState = await call(base, "GET", `/clubs/${lID}`, { token: lTok });
+      check(
+        "the server says it does both",
+        lState.body.features?.leaversForgotten === true && lState.body.features?.invitePreview === true,
+        JSON.stringify(lState.body.features)
+      );
+    }
 
     // --- backups ---------------------------------------------------
     //
@@ -1078,6 +1176,26 @@ const main = async () => {
         check("without a key the group says there are no GIFs", ogView.body.features?.gifs === false, JSON.stringify(ogView.body.features));
         const ogSearch = await call(offBase, "GET", `/clubs/${og.body.club.id}/gifs?q=hi`, { token: og.body.token });
         check("without a key GIF search is off", ogSearch.status === 404, `got ${ogSearch.status}`);
+
+        // Wrong codes are limited; right ones are not. On this second
+        // server, so the lockout cannot spill into the tests above.
+        const ogInvite = await call(offBase, "POST", `/clubs/${og.body.club.id}/invites`, {
+          token: og.body.token,
+          body: { uses: 50 },
+        });
+        let goodJoins = 0;
+        for (let i = 0; i < 12; i++) {
+          const r = await call(offBase, "POST", "/join", { body: { code: ogInvite.body.code, displayName: `Guest ${i}` } });
+          if (r.status === 201) goodJoins++;
+        }
+        check("a dozen people can join in a row", goodJoins === 12, `${goodJoins} joined`);
+        for (let i = 0; i < 10; i++) {
+          await call(offBase, "POST", i % 2 ? "/join" : "/join/preview", { body: { code: `WRONG${i}`, displayName: "Guesser" } });
+        }
+        const lockedPeek = await call(offBase, "POST", "/join/preview", { body: { code: ogInvite.body.code } });
+        check("ten wrong codes stop looking", lockedPeek.status === 429, `got ${lockedPeek.status}`);
+        const lockedJoin = await call(offBase, "POST", "/join", { body: { code: ogInvite.body.code, displayName: "Late" } });
+        check("and joining, even with a right one", lockedJoin.status === 429, `got ${lockedJoin.status}`);
       } finally {
         off.kill("SIGTERM");
       }
