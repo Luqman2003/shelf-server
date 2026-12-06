@@ -1016,6 +1016,35 @@ const main = async () => {
       check("activity is only for the group's members", outsider.status === 401, `got ${outsider.status}`);
       const aState = await call(base, "GET", `/clubs/${aid}`, { token: mia });
       check("the group says it keeps activity", aState.body.features?.activity === true);
+
+      // A manga: progress is the whole series, a page's place is its chapter's.
+      const manga = await call(base, "POST", `/clubs/${aid}/books`, {
+        token: aHost, body: { sourceRef: "suwayomi:1:2", title: "Activity Manga" },
+      });
+      const mbid = manga.body.book.id;
+      await call(base, "POST", `/books/${mbid}/readers`, { token: mia });
+      await call(base, "PUT", `/books/${mbid}/progress`, { token: mia, body: { progress: 0.5, chapter: 5, chapterProgress: 0.2 } });
+      const onPage = async (chapter, progression, body) => call(base, "POST", `/clubs/${aid}/threads`, {
+        token: aHost, body: { bookId: mbid, body, anchor: { page: 1, chapter, progression } },
+      });
+      await onPage(9, 0, "Chapter nine opens big");
+      await onPage(4, 1, "End of chapter four");
+      await onPage(5, 0.1, "Early in five");
+      await onPage(5, 0.8, "Late in five");
+      const texts = async () => (await call(base, "GET", `/clubs/${aid}/activity`, { token: mia })).body.events.map((e) => e.text);
+      const inManga = await texts();
+      check("a manga comment in a later chapter is a spoiler, however early on its page",
+        !inManga.includes("Chapter nine opens big"), JSON.stringify(inManga));
+      check("a manga comment at the end of a chapter you finished is not",
+        inManga.includes("End of chapter four"), JSON.stringify(inManga));
+      check("in your chapter, a page is measured against how far into it you are",
+        inManga.includes("Early in five") && !inManga.includes("Late in five"), JSON.stringify(inManga));
+      await call(base, "PUT", `/books/${mbid}/progress`, { token: mia, body: { progress: 0.5 } });
+      const noChapter = await texts();
+      check("without your chapter, a manga's comments stay out",
+        !noChapter.some((t) => ["End of chapter four", "Early in five", "Chapter nine opens big"].includes(t)), JSON.stringify(noChapter));
+      await call(base, "PUT", `/books/${mbid}/progress`, { token: mia, body: { progress: 1 } });
+      check("a finished series lets every comment in", (await texts()).includes("Chapter nine opens big"));
     }
 
     // --- rate limiting ---------------------------------------------

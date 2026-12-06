@@ -204,6 +204,11 @@ addColumn("club", "color", "INTEGER NOT NULL DEFAULT 0");
 addColumn("member", "renames_left", "INTEGER NOT NULL DEFAULT 3");
 addColumn("member", "auto_join", "INTEGER NOT NULL DEFAULT 0");
 addColumn("thread", "book_id", "TEXT");
+// For a manga read a chapter at a time: the chapter you are in (as the
+// shelf numbers it) and how far into it. `progress` is the whole series,
+// and a comment on a page knows only its chapter and its place in that.
+addColumn("reader", "chapter", "REAL");
+addColumn("reader", "chapter_progress", "REAL");
 // A reader's stars for a book, 0.5–5, shown to the rest of the group.
 // Null until they rate it; their app clears it if they stop sharing.
 addColumn("reader", "rating", "REAL");
@@ -1137,8 +1142,12 @@ async function route(req, res, url) {
     if (!book || book.club_id !== me.club_id) return fail(res, 404, "no such book");
     const body = await readJSON(req);
     const progress = Math.min(Math.max(Number(body.progress) || 0, 0), 1);
-    const changed = db.prepare("UPDATE reader SET progress = ? WHERE book_id = ? AND member_id = ?")
-      .run(progress, book.id, me.id).changes;
+    // Both or neither: a chapter without a place in it says nothing.
+    const chapter = Number.isFinite(body.chapter) && Number.isFinite(body.chapterProgress) ? body.chapter : null;
+    const inChapter = chapter === null ? null : Math.min(Math.max(body.chapterProgress, 0), 1);
+    const changed = db.prepare(
+      "UPDATE reader SET progress = ?, chapter = ?, chapter_progress = ? WHERE book_id = ? AND member_id = ?"
+    ).run(progress, chapter, inChapter, book.id, me.id).changes;
     if (!changed) return fail(res, 409, "join the book first");
     return send(res, 200, { progress });
   }
@@ -1868,6 +1877,25 @@ function groupFor(me) {
 const ACTIVITY_DAYS = 30;
 const ACTIVITY_LIMIT = 100;
 
+/// Whether a comment is further on than a reader has read: a spoiler.
+///
+/// A manga's comment is on a page of one chapter, and its `progression`
+/// is its place in that chapter, so it is measured against the chapter
+/// the reader is in, not against `progress`, which is the whole series.
+/// Without a place to measure there is no telling, and a spoiler is
+/// worse than a missed comment: it counts as ahead.
+function isAhead(anchor, reader) {
+  const at = Number(anchor.progression);
+  const chapter = anchor.chapter;
+  if (typeof chapter === "number" && Number.isFinite(chapter)) {
+    if ((reader.progress ?? 0) >= 0.995) return false;
+    if (reader.at_chapter === null || reader.at_chapter === undefined) return true;
+    if (chapter !== reader.at_chapter) return chapter > reader.at_chapter;
+    return !Number.isFinite(at) || at > (reader.chapter_progress ?? 0) + 0.005;
+  }
+  return !Number.isFinite(at) || at > (reader.progress ?? 0) + 0.005;
+}
+
 /// What happened in `me`'s group since `since` that is theirs to hear
 /// about, newest first:
 ///
@@ -1932,7 +1960,8 @@ function activityFor(me, since) {
   // reading them, as far as you have read.
   const said = db.prepare(
     `SELECT c.id, c.body, c.created_at, c.member_id, c.attachments, c.thread_id,
-            m.display_name, m.color, t.anchor, t.book_id, b.title, b.source_ref, r.progress
+            m.display_name, m.color, t.anchor, t.book_id, b.title, b.source_ref, r.progress,
+            r.chapter AS at_chapter, r.chapter_progress
      FROM comment c
      JOIN thread t ON t.id = c.thread_id
      JOIN member m ON m.id = c.member_id
@@ -1943,10 +1972,7 @@ function activityFor(me, since) {
   ).all(me.id, me.club_id, me.id, floor, ACTIVITY_LIMIT);
   for (const c of said) {
     if (answered.has(c.id)) continue;
-    const at = Number(anchorOf(c.anchor).progression);
-    // Without a place in the book there is no telling whether it is
-    // ahead of you, and a spoiler is worse than a missed comment.
-    if (!Number.isFinite(at) || at > (c.progress ?? 0) + 0.005) continue;
+    if (isAhead(anchorOf(c.anchor), c)) continue;
     events.push(commentEvent("comment", c));
   }
 
