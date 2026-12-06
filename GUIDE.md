@@ -11,10 +11,10 @@ for installing it.
 
 | File | Lines | What it is |
 | --- | --- | --- |
-| `club/server.mjs` | ~1990 | the whole backend: groups, their books, readers' progress, ratings and reviews, invites, comments with replies, likes, photos, videos and GIFs, reports, profile backups, the pairing page, the login check |
+| `club/server.mjs` | ~2130 | the whole backend: groups, their books, readers' progress, ratings and reviews, invites, comments with replies, likes, photos, videos and GIFs, reports, activity, profile backups, the pairing page, the login check |
 | `club/accounts.mjs` | ~340 | one login per person: hashing, the allowlist for non-admins, lockout, asking to join |
 | `club/backup.mjs` | ~195 | snapshots of `club.db`, the retention that keeps them from eating the disk, and the mirror of comment photos and videos |
-| `club/test.mjs` | ~1290 | 283 end-to-end checks against a real server on a throwaway database, with a stand-in Giphy |
+| `club/test.mjs` | ~1355 | 295 end-to-end checks against a real server on a throwaway database, with a stand-in Giphy |
 | `club/Dockerfile` | 24 | `node:22-alpine`, three files, no dependencies |
 | `Caddyfile` | ~100 | one origin, six routes, one login check |
 | `docker-compose.yml` | ~130 | caddy + opdshelf + club |
@@ -35,7 +35,7 @@ node club/test.mjs
 It spawns the real server against a temporary database and drives it
 over HTTP, so what is tested is what a phone would get: status codes,
 tokens, and the refusals. No mocks, except a stand-in for Giphy. Two
-hundred and eighty-three checks, a few seconds.
+hundred and ninety-five checks, a few seconds.
 
 GitHub Actions runs the same command on Node 22 for every pull request
 and every push to `main` (`.github/workflows/test.yml`), so a red check
@@ -227,6 +227,31 @@ The first time `seen_at` is added to an existing database, every
 reader starts at "now", so an update does not mark every old comment
 as new.
 
+### Activity
+
+`GET /clubs/:id/activity?since=` (`activityFor(me, since)`) is what
+happened in a member's group that is about them, newest first, for the
+app's Activity screen and the notifications it posts. **There is no
+push**: the app asks each group it is in, and decides on the phone what
+is worth a notification and what is muted. This server never learns.
+
+| `kind` | What | Left out |
+| --- | --- | --- |
+| `reply` | someone answered one of your comments | |
+| `comment` | someone commented in a book you are reading | comments before you joined the book, and **any further on than your progress** (a spoiler); a passage with no `progression` is left out too |
+| `joined` | someone joined | people who were there before you |
+| `proposed` | someone suggested a book | books from before you joined; the suggester when the group hides suggesters |
+
+Your own doings are never in it. Each event has a stable `id`
+(`reply:<comment id>`, `joined:<member id>`, …) that the app uses to
+post a notification once. Comment events carry the excerpt (280
+characters), `hasMedia`, the book, the thread, the comment and its
+anchor, so the app can open the reader at the passage. It looks back
+`ACTIVITY_DAYS` (30) and sends at most `ACTIVITY_LIMIT` (100). A member
+who has left is gone from the joins, so their words are gone from here
+too. `features.activity` says the route is there; an older server
+answers 404, and the app says so in Activity.
+
 ## Comments: replies, likes, photos, videos and GIFs
 
 | Route | Who | Does |
@@ -298,7 +323,7 @@ can send ten reports an hour.
 
 The group's state carries `features`: `colors`, `replies`, `likes`,
 `media`, `gifs`, `reviews`, `reports`, `leaversForgotten`,
-`removalRetiresInvites`, `invitePreview`, and the limits
+`removalRetiresInvites`, `invitePreview`, `activity`, and the limits
 `maxUploadMB` and `maxVideoSeconds`. An app newer than the server
 leaves out what it cannot do; a server without the field predates all
 of them. **Add a flag when you add something the app has to know
