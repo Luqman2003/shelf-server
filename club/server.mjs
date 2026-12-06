@@ -1427,6 +1427,21 @@ async function route(req, res, url) {
     return send(res, 200, { dismissed: true });
   }
 
+  // --- activity ----------------------------------------------------
+  //
+  // What happened in the group that is about you, for the app's
+  // Activity screen and the notifications it posts itself. There is no
+  // push here: each group lives on its own server, so the app asks
+  // every group it is in when it opens, and now and then behind the
+  // scenes, and decides on the phone what is worth a notification.
+  const activityMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/activity$/);
+  if (req.method === "GET" && activityMatch) {
+    const me = member(req);
+    if (!me || me.club_id !== activityMatch[1]) return fail(res, 401, "member token required");
+    const since = Number(url.searchParams.get("since")) || 0;
+    return send(res, 200, { events: activityFor(me, since) });
+  }
+
   // --- the club's roster -------------------------------------------
   const clubMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)$/);
   if (req.method === "GET" && clubMatch) {
@@ -1841,10 +1856,134 @@ function groupFor(me) {
       removalRetiresInvites: true,
       // POST /join/preview: the group an invite is for, unused.
       invitePreview: true,
+      // GET /clubs/:id/activity: replies, comments, joins and proposals.
+      activity: true,
       maxUploadMB: Math.round(MEDIA_MAX_BYTES / 1048576),
       maxVideoSeconds: MEDIA_MAX_VIDEO_SECONDS,
     },
   };
+}
+
+/// How far back Activity looks, and how much of it one request carries.
+const ACTIVITY_DAYS = 30;
+const ACTIVITY_LIMIT = 100;
+
+/// What happened in `me`'s group since `since` that is theirs to hear
+/// about, newest first:
+///
+/// - `reply`: someone answered one of their comments.
+/// - `comment`: someone commented in a book they are reading, on a
+///   passage they have already read past. A comment further on is a
+///   spoiler, and is left out until they get there.
+/// - `joined`: someone joined after they did.
+/// - `proposed`: someone suggested a book after they joined.
+///
+/// Their own doings are never in it. Whether any of it becomes a
+/// notification is the phone's decision, not this server's.
+function activityFor(me, since) {
+  const floor = Math.max(Number(since) || 0, now() - ACTIVITY_DAYS * 86400_000);
+  const club = db.prepare("SELECT show_suggester FROM club WHERE id = ?").get(me.club_id);
+  const joinedAt = db.prepare("SELECT joined_at FROM member WHERE id = ?").get(me.id).joined_at;
+  const events = [];
+
+  const anchorOf = (json) => {
+    try {
+      return JSON.parse(json);
+    } catch {
+      return {};
+    }
+  };
+  const excerpt = (body) => {
+    const flat = String(body ?? "").replace(/\s+/g, " ").trim();
+    return flat.length > 280 ? `${flat.slice(0, 279)}…` : flat;
+  };
+  const commentEvent = (kind, c) => ({
+    id: `${kind}:${c.id}`,
+    kind,
+    at: c.created_at,
+    member: { id: c.member_id, displayName: c.display_name, color: c.color ?? null },
+    text: excerpt(c.body),
+    hasMedia: Boolean(c.attachments),
+    bookId: c.book_id ?? null,
+    bookTitle: c.title ?? null,
+    sourceRef: c.source_ref ?? null,
+    threadId: c.thread_id,
+    commentId: c.id,
+    anchor: anchorOf(c.anchor),
+  });
+
+  // Answers to something you said. A member who has left is gone from
+  // the join and so from here: their words went with them.
+  const replies = db.prepare(
+    `SELECT c.id, c.body, c.created_at, c.member_id, c.attachments, c.thread_id,
+            m.display_name, m.color, t.anchor, t.book_id, b.title, b.source_ref
+     FROM comment c
+     JOIN comment p ON p.id = c.reply_to
+     JOIN thread t ON t.id = c.thread_id
+     JOIN member m ON m.id = c.member_id
+     LEFT JOIN book b ON b.id = t.book_id
+     WHERE t.club_id = ? AND p.member_id = ? AND c.member_id != ? AND c.created_at > ?
+     ORDER BY c.created_at DESC LIMIT ?`
+  ).all(me.club_id, me.id, me.id, floor, ACTIVITY_LIMIT);
+  const answered = new Set(replies.map((c) => c.id));
+  for (const c of replies) events.push(commentEvent("reply", c));
+
+  // Everything else said in the books you are reading, since you began
+  // reading them, as far as you have read.
+  const said = db.prepare(
+    `SELECT c.id, c.body, c.created_at, c.member_id, c.attachments, c.thread_id,
+            m.display_name, m.color, t.anchor, t.book_id, b.title, b.source_ref, r.progress
+     FROM comment c
+     JOIN thread t ON t.id = c.thread_id
+     JOIN member m ON m.id = c.member_id
+     JOIN book b ON b.id = t.book_id
+     JOIN reader r ON r.book_id = b.id AND r.member_id = ?
+     WHERE t.club_id = ? AND c.member_id != ? AND c.created_at > ? AND c.created_at >= r.joined_at
+     ORDER BY c.created_at DESC LIMIT ?`
+  ).all(me.id, me.club_id, me.id, floor, ACTIVITY_LIMIT);
+  for (const c of said) {
+    if (answered.has(c.id)) continue;
+    const at = Number(anchorOf(c.anchor).progression);
+    // Without a place in the book there is no telling whether it is
+    // ahead of you, and a spoiler is worse than a missed comment.
+    if (!Number.isFinite(at) || at > (c.progress ?? 0) + 0.005) continue;
+    events.push(commentEvent("comment", c));
+  }
+
+  // Only what happened since you joined: the people who were already
+  // here when you came are not news.
+  for (const m of db.prepare(
+    `SELECT id, display_name, color, joined_at FROM member
+     WHERE club_id = ? AND id != ? AND joined_at > ? AND joined_at >= ? ORDER BY joined_at DESC LIMIT ?`
+  ).all(me.club_id, me.id, floor, joinedAt, ACTIVITY_LIMIT)) {
+    events.push({
+      id: `joined:${m.id}`,
+      kind: "joined",
+      at: m.joined_at,
+      member: { id: m.id, displayName: m.display_name, color: m.color ?? null },
+    });
+  }
+
+  for (const b of db.prepare(
+    `SELECT b.id, b.title, b.source_ref, b.created_at, b.suggested_by, m.display_name, m.color
+     FROM book b LEFT JOIN member m ON m.id = b.suggested_by
+     WHERE b.club_id = ? AND b.created_at > ? AND b.created_at >= ? AND (b.suggested_by IS NULL OR b.suggested_by != ?)
+     ORDER BY b.created_at DESC LIMIT ?`
+  ).all(me.club_id, floor, joinedAt, me.id, ACTIVITY_LIMIT)) {
+    // Anonymous when the group says suggestions are, as on the shelf.
+    const named = club.show_suggester && b.display_name;
+    events.push({
+      id: `proposed:${b.id}`,
+      kind: "proposed",
+      at: b.created_at,
+      member: named ? { id: b.suggested_by, displayName: b.display_name, color: b.color ?? null } : null,
+      bookId: b.id,
+      bookTitle: b.title,
+      sourceRef: b.source_ref,
+    });
+  }
+
+  return events.sort((a, b) => b.at - a.at).slice(0, ACTIVITY_LIMIT);
 }
 
 /// One thread with its comments, as the app wants it.

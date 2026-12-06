@@ -950,6 +950,74 @@ const main = async () => {
     check("a disbanded group lets nobody in", gone.status === 401);
     }
 
+    // --- activity ----------------------------------------------------
+    {
+      const a = await call(base, "POST", "/clubs", { auth: basic, body: { name: "Activity", displayName: "Host" } });
+      const aid = a.body.club.id;
+      const aHost = a.body.token;
+      const aInv = await call(base, "POST", `/clubs/${aid}/invites`, { token: aHost, body: { uses: 3 } });
+      const mia = (await call(base, "POST", "/join", { body: { code: aInv.body.code, displayName: "Mia" } })).body.token;
+      const book = await call(base, "POST", `/clubs/${aid}/books`, {
+        token: aHost, body: { sourceRef: "lnreader:activity-book", title: "Activity Book" },
+      });
+      const abid = book.body.book.id;
+      await call(base, "POST", `/books/${abid}/readers`, { token: mia });
+      await call(base, "PUT", `/books/${abid}/progress`, { token: mia, body: { progress: 0.3 } });
+      const said = await call(base, "POST", `/clubs/${aid}/threads`, {
+        token: aHost, body: { bookId: abid, body: "Look at this", anchor: { exact: "a passage", progression: 0.2 } },
+      });
+      const atid = said.body.thread.id;
+      await call(base, "POST", `/threads/${atid}/comments`, {
+        token: mia, body: { body: "I see it", replyTo: said.body.thread.comments[0].id },
+      });
+      await call(base, "POST", `/clubs/${aid}/threads`, {
+        token: aHost, body: { bookId: abid, body: "The ending!", anchor: { exact: "far on", progression: 0.9 } },
+      });
+      await call(base, "POST", `/clubs/${aid}/threads`, {
+        token: aHost, body: { bookId: abid, body: "Look  at\nthis too", anchor: { page: 3, progression: 0.1 } },
+      });
+      await call(base, "POST", "/join", { body: { code: aInv.body.code, displayName: "Late" } });
+
+      const kinds = (events) => events.map((e) => e.kind).sort().join(",");
+      const hostFeed = await call(base, "GET", `/clubs/${aid}/activity`, { token: aHost });
+      check("activity tells you who answered you", hostFeed.status === 200 && kinds(hostFeed.body.events) === "joined,joined,reply",
+        JSON.stringify(hostFeed.body));
+      const answer = hostFeed.body.events.find((e) => e.kind === "reply");
+      check("a reply in activity says where it is", answer?.member.displayName === "Mia" && answer.text === "I see it" &&
+        answer.bookTitle === "Activity Book" && answer.threadId === atid && answer.anchor.exact === "a passage", JSON.stringify(answer));
+
+      const miaFeed = await call(base, "GET", `/clubs/${aid}/activity`, { token: mia });
+      check("activity has comments in your book, proposals and joins, never your own",
+        kinds(miaFeed.body.events) === "comment,comment,joined,proposed", JSON.stringify(miaFeed.body));
+      check("activity leaves out comments past where you are",
+        !miaFeed.body.events.some((e) => e.text === "The ending!"));
+      check("activity flattens a comment to one line",
+        miaFeed.body.events.some((e) => e.text === "Look at this too"));
+      check("activity is newest first",
+        miaFeed.body.events.every((e, i, all) => i === 0 || all[i - 1].at >= e.at));
+      const proposal = miaFeed.body.events.find((e) => e.kind === "proposed");
+      check("a proposal names who suggested it", proposal?.member?.displayName === "Host" && proposal.bookId === abid);
+
+      await call(base, "PUT", `/books/${abid}/progress`, { token: mia, body: { progress: 0.95 } });
+      const caughtUp = await call(base, "GET", `/clubs/${aid}/activity`, { token: mia });
+      check("reading past a comment brings it in", caughtUp.body.events.some((e) => e.text === "The ending!"));
+      const newest = Math.max(...caughtUp.body.events.map((e) => e.at));
+      const since = await call(base, "GET", `/clubs/${aid}/activity?since=${newest}`, { token: mia });
+      check("activity since a moment has only what came after", since.status === 200 && since.body.events.length === 0,
+        JSON.stringify(since.body));
+
+      await call(base, "PATCH", `/clubs/${aid}`, { token: aHost, body: { showSuggester: false } });
+      const anonFeed = await call(base, "GET", `/clubs/${aid}/activity`, { token: mia });
+      check("an anonymous proposal stays anonymous in activity",
+        anonFeed.body.events.find((e) => e.kind === "proposed")?.member === null);
+
+      const elsewhere = await call(base, "POST", "/clubs", { auth: basic, body: { name: "Elsewhere", displayName: "Other" } });
+      const outsider = await call(base, "GET", `/clubs/${aid}/activity`, { token: elsewhere.body.token });
+      check("activity is only for the group's members", outsider.status === 401, `got ${outsider.status}`);
+      const aState = await call(base, "GET", `/clubs/${aid}`, { token: mia });
+      check("the group says it keeps activity", aState.body.features?.activity === true);
+    }
+
     // --- rate limiting ---------------------------------------------
     let limited = false;
     for (let i = 0; i < 15; i++) {
