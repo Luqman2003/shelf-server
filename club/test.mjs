@@ -1208,6 +1208,14 @@ const main = async () => {
       await unlink(join(from, "clubA", "photo1"));
       await mirrorMedia(from, to);
       check("a photo deleted from the group leaves the backup too", !(await readdir(join(to, "clubA"))).includes("photo1"));
+      await writeFile(join(from, "clubA", "photo2"), "two");
+      await mirrorMedia(from, to);
+      const missing = await mirrorMedia(join(dir, "mirror-gone"), to);
+      check(
+        "a media folder that is not there takes nothing out of the backup",
+        missing.removed === 0 && (await readdir(join(to, "clubA"))).includes("photo2"),
+        JSON.stringify(missing)
+      );
     }
 
     // --- a server with no Giphy key -------------------------------------

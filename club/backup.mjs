@@ -93,6 +93,12 @@ export async function mirrorMedia(from, to) {
   const safe = (name) => /^[A-Za-z0-9_-]+$/.test(name);
   const list = async (path) => (await readdir(path).catch(() => [])).filter(safe);
 
+  // A media folder that cannot be read is an accident — deleted by
+  // hand, or MEDIA_DIR pointed somewhere else — not anyone's decision,
+  // and the mirror is what is left to recover from. Take nothing out of
+  // it then; the next run with the folder back carries on as before.
+  if (!(await readdir(from).then(() => true, () => false))) return { copied, removed };
+
   for (const club of await list(from)) {
     await mkdir(join(to, club), { recursive: true });
     const have = new Set(await list(join(to, club)));
