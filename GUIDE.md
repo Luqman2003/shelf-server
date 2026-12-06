@@ -11,10 +11,10 @@ for installing it.
 
 | File | Lines | What it is |
 | --- | --- | --- |
-| `club/server.mjs` | ~2130 | the whole backend: groups, their books, readers' progress, ratings and reviews, invites, comments with replies, likes, photos, videos and GIFs, reports, activity, profile backups, the pairing page, the login check |
+| `club/server.mjs` | ~2155 | the whole backend: groups, their books, readers' progress, ratings and reviews, invites, comments with replies, likes, photos, videos and GIFs, reports, activity, profile backups, the pairing page, the login check |
 | `club/accounts.mjs` | ~340 | one login per person: hashing, the allowlist for non-admins, lockout, asking to join |
 | `club/backup.mjs` | ~195 | snapshots of `club.db`, the retention that keeps them from eating the disk, and the mirror of comment photos and videos |
-| `club/test.mjs` | ~1355 | 295 end-to-end checks against a real server on a throwaway database, with a stand-in Giphy |
+| `club/test.mjs` | ~1385 | 300 end-to-end checks against a real server on a throwaway database, with a stand-in Giphy |
 | `club/Dockerfile` | 24 | `node:22-alpine`, three files, no dependencies |
 | `Caddyfile` | ~100 | one origin, six routes, one login check |
 | `docker-compose.yml` | ~130 | caddy + opdshelf + club |
@@ -34,8 +34,8 @@ node club/test.mjs
 
 It spawns the real server against a temporary database and drives it
 over HTTP, so what is tested is what a phone would get: status codes,
-tokens, and the refusals. No mocks, except a stand-in for Giphy. Two
-hundred and ninety-five checks, a few seconds.
+tokens, and the refusals. No mocks, except a stand-in for Giphy. Three
+hundred checks, a few seconds.
 
 GitHub Actions runs the same command on Node 22 for every pull request
 and every push to `main` (`.github/workflows/test.yml`), so a red check
@@ -181,7 +181,7 @@ builds everything the group screen shows in one answer, and
 | `GET /clubs/:id` | a member | the whole group, its books and readers |
 | `POST /clubs/:id/books` | a member | suggest a book (409 if the group is full or already has it) |
 | `POST` / `DELETE /books/:id/readers` | a member | join or leave reading a book |
-| `PUT /books/:id/progress` | a reader | `{progress}` 0–1; 409 if you have not joined the book |
+| `PUT /books/:id/progress` | a reader | `{progress}` 0–1, and for a manga `chapter` (as the shelf numbers it) and `chapterProgress` 0–1, both or neither; 409 if you have not joined the book |
 | `PUT /books/:id/rating` | a reader | `{rating}` 0.5–5, rounded to half stars, or `null` to clear; 409 if not reading |
 | `PUT /books/:id/seen` | a reader | `{upTo}` ms, the newest comment the app showed; answers `{unread}`; 409 if not reading |
 | `PUT` / `DELETE /books/:id/review` | a reader | `{rating, text, shareWords}`: see Reviews below; 409 if not reading |
@@ -238,7 +238,7 @@ is worth a notification and what is muted. This server never learns.
 | `kind` | What | Left out |
 | --- | --- | --- |
 | `reply` | someone answered one of your comments | |
-| `comment` | someone commented in a book you are reading | comments before you joined the book, and **any further on than your progress** (a spoiler); a passage with no `progression` is left out too |
+| `comment` | someone commented in a book you are reading | comments before you joined the book, and **any further on than your progress** (a spoiler); a passage with no `progression` is left out too. A comment on a manga's page (its anchor has a `chapter`) is measured against the reader's `chapter` and `chapter_progress` instead, since `progress` is the whole series: a later chapter is ahead, an earlier one is not. Without the reader's chapter it is left out, unless they have finished (`isAhead`) |
 | `joined` | someone joined | people who were there before you |
 | `proposed` | someone suggested a book | books from before you joined; the suggester when the group hides suggesters |
 
@@ -532,7 +532,7 @@ install.sh         first run; idempotent
 club/server.mjs    routes top to bottom, in the order a client meets them
 club/backup.mjs    snapshot, verify, prune
 club/accounts.mjs  logins, the non-admin allowlist, lockout
-club/test.mjs      283 checks; run it
+club/test.mjs      300 checks; run it
 web/setup.html     pairing page; tokens filled in at request time
 data/books/        what OPDShelf serves — shared with shelf-novels
 data/club.db       the club; backups beside it in data/backups
