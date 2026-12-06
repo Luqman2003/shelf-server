@@ -8,10 +8,13 @@
 //   node club/test.mjs
 
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, readdir } from "node:fs/promises";
+import { createServer, request } from "node:http";
+import { mkdtemp, rm, readdir, mkdir, writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { mirrorMedia } from "./backup.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ADMIN = { user: "shelf", pass: "test-password-not-a-real-one" };
@@ -49,7 +52,84 @@ async function call(base, method, path, { token, body, auth, headers: extra } = 
   return { status: res.status, body: json };
 }
 
+/// Sends a body on a connection of its own, answered with the status or
+/// "reset". For a body the server refuses part-way through: it answers
+/// and closes before the rest arrives, and a reset connection left in
+/// fetch's pool would fail the next test's request instead.
+function sendAlone(base, method, path, auth, text) {
+  return new Promise((resolve) => {
+    const url = new URL(base + path);
+    const req = request(
+      {
+        host: url.hostname,
+        port: url.port,
+        path: url.pathname,
+        method,
+        agent: false,
+        headers: { "content-type": "application/json", authorization: auth },
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      }
+    );
+    req.on("error", () => resolve("reset"));
+    req.end(text);
+  });
+}
+
+/// Sends raw bytes, the way the app uploads a photo.
+async function upload(base, path, token, bytes, type = "application/octet-stream") {
+  const res = await fetch(base + path, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": type },
+    body: bytes,
+  });
+  let json = {};
+  try {
+    json = JSON.parse(await res.text());
+  } catch {}
+  return { status: res.status, body: json };
+}
+
+/// A stand-in for Giphy, so the tests never call the real one. It
+/// insists on the key, and records what it was asked.
+function fakeGiphy() {
+  const asked = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    asked.push(url.pathname + url.search);
+    if (url.pathname === "/v1/gifs/search" || url.pathname === "/v1/gifs/trending") {
+      if (url.searchParams.get("api_key") !== "test-giphy-key") {
+        res.writeHead(401);
+        return res.end();
+      }
+      const body = JSON.stringify({
+        data: [
+          { id: "abc123XYZ", title: "a wave", images: { fixed_width: { width: "200", height: "150", url: "https://media.giphy.com/x" } } },
+          { id: "bad id!", title: "skipped", images: {} },
+        ],
+        pagination: { total_count: 1, count: 2, offset: 0 },
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(body);
+    }
+    if (url.pathname === "/media/abc123XYZ/200w.gif") {
+      res.writeHead(200, { "content-type": "image/gif" });
+      return res.end(Buffer.from("GIF89a-not-really-a-gif-but-close"));
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, asked, base: `http://127.0.0.1:${server.address().port}` })));
+}
+
+/// The smallest files that look like what a phone sends.
+const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(60, 7)]);
+const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom"), Buffer.alloc(80, 3)]);
+
 const main = async () => {
+  const giphy = await fakeGiphy();
   const dir = await mkdtemp(join(tmpdir(), "shelf-club-"));
   const port = 3100 + Math.floor(Math.random() * 500);
   const base = `http://127.0.0.1:${port}`;
@@ -67,6 +147,10 @@ const main = async () => {
       ADMIN_PASSWORD: ADMIN.pass,
       BACKUP_DIR: join(dir, "backups"),
       BACKUP_KEEP: "3",
+      MEDIA_MAX_MB: "1",
+      GIPHY_API_KEY: "test-giphy-key",
+      GIPHY_API_BASE: giphy.base,
+      GIPHY_MEDIA_BASE: giphy.base,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -124,7 +208,7 @@ const main = async () => {
     });
     check("owner mints an invite", invited.status === 201, `got ${invited.status}`);
     const code = invited.body.code;
-    check("code is readable aloud", /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code || ""), code);
+    check("code is six letters and numbers", /^[A-Z2-9]{6}$/.test(code || ""), code);
     check("code avoids confusable characters", !/[O0I1L]/.test(code || ""), code);
 
     // --- joining ---------------------------------------------------
@@ -365,6 +449,21 @@ const main = async () => {
     check("removing somebody who is not there is a 404", ghostRemove.status === 404,
       `got ${ghostRemove.status}`);
 
+    // Before they go: they like the owner's comment, the owner answers
+    // theirs, and they start a thread of their own.
+    await call(base, "PUT", `/comments/${ownComment.id}/like`, { token: second.body.token });
+    const answer = await call(base, "POST", `/threads/${editThread}/comments`, {
+      token: ownerToken,
+      body: { body: "Fair, I see it now.", replyTo: secondComment.id },
+    });
+    check("the owner can answer them", answer.status === 201, `got ${answer.status}`);
+    const answerID = answer.body.thread.comments.find((c) => c.body === "Fair, I see it now.")?.id;
+    const theirThread = await call(base, "POST", `/clubs/${clubId}/threads`, {
+      token: second.body.token,
+      body: { anchor: { href: "ch2.xhtml", exact: "a passage only Second cared about" }, body: "Anyone else?" },
+    });
+    check("they can start a thread", theirThread.status === 201, `got ${theirThread.status}`);
+
     const removed = await call(base, "DELETE", `/clubs/${clubId}/members/${secondRow.id}`, {
       token: ownerToken,
     });
@@ -378,15 +477,122 @@ const main = async () => {
     const afterRemoval = await call(base, "GET", `/clubs/${clubId}/threads`, { token: ownerToken });
     const survived = afterRemoval.body.threads.find((t) => t.id === editThread);
     check(
-      "their words stay in the thread",
-      survived.comments.length === 2,
+      "their words go with them",
+      survived.comments.length === 2 && !survived.comments.some((c) => c.id === secondComment.id),
       JSON.stringify(survived.comments.map((c) => c.author))
     );
     check(
-      "but their name goes with them",
-      survived.comments.some((c) => c.author === "Someone who left"),
+      "nothing is left under 'Someone who left'",
+      !survived.comments.some((c) => c.author === "Someone who left"),
       JSON.stringify(survived.comments.map((c) => c.author))
     );
+    const keptAnswer = survived.comments.find((c) => c.id === answerID);
+    check(
+      "an answer to them stays, answering nothing",
+      keptAnswer && keptAnswer.replyTo === null,
+      JSON.stringify(keptAnswer)
+    );
+    check(
+      "their likes go too",
+      survived.comments.find((c) => c.id === ownComment.id)?.likes === 0,
+      JSON.stringify(survived.comments.find((c) => c.id === ownComment.id))
+    );
+    check(
+      "a thread only they spoke in goes",
+      !afterRemoval.body.threads.some((t) => t.id === theirThread.body.thread?.id),
+      JSON.stringify(afterRemoval.body.threads.map((t) => t.id))
+    );
+
+    {
+      // --- an invite can be looked at before it is used ----------------
+      const lc = await call(base, "POST", "/clubs", {
+        auth: basic,
+        body: { name: "Leavers", displayName: "Hostess", color: 5 },
+      });
+      const lTok = lc.body.token;
+      const lID = lc.body.club.id;
+      const inv = await call(base, "POST", `/clubs/${lID}/invites`, { token: lTok, body: { uses: 1 } });
+
+      const peek = await call(base, "POST", "/join/preview", { body: { code: inv.body.code.toLowerCase() } });
+      check("an invite can be looked at first", peek.status === 200, `got ${peek.status}`);
+      check(
+        "it says which group, whose and how big",
+        peek.body.club?.name === "Leavers" && peek.body.club?.color === 5
+          && peek.body.host === "Hostess" && peek.body.members === 1,
+        JSON.stringify(peek.body)
+      );
+      check(
+        "and nothing a stranger could use",
+        peek.body.club?.id === undefined && !JSON.stringify(peek.body).includes(lTok),
+        JSON.stringify(peek.body)
+      );
+      const peekBad = await call(base, "POST", "/join/preview", { body: { code: "ZZZZZZ" } });
+      check("looking at an unknown code is a 404", peekBad.status === 404, `got ${peekBad.status}`);
+
+      const goer = await call(base, "POST", "/join", { body: { code: inv.body.code, displayName: "Goer" } });
+      check("looking used nothing up: the one-use code still joins", goer.status === 201, `got ${goer.status}`);
+      const peekSpent = await call(base, "POST", "/join/preview", { body: { code: inv.body.code } });
+      check("looking at a used-up code is a 410", peekSpent.status === 410, `got ${peekSpent.status}`);
+
+      // --- leaving takes your words with you -------------------------
+      const said = await call(base, "POST", `/clubs/${lID}/threads`, {
+        token: lTok,
+        body: { anchor: { exact: "It is a truth universally acknowledged" }, body: "Best opening line." },
+      });
+      const hostSaid = said.body.thread.comments[0].id;
+      const goerSaid = await call(base, "POST", `/threads/${said.body.thread.id}/comments`, {
+        token: goer.body.token,
+        body: { body: "Agreed, and the last line too.", replyTo: hostSaid },
+      });
+      check("the leaver can reply", goerSaid.status === 201, `got ${goerSaid.status}`);
+      await call(base, "PUT", `/comments/${hostSaid}/like`, { token: goer.body.token });
+      const goerPhoto = await upload(base, `/clubs/${lID}/media`, goer.body.token, JPEG);
+      check("the leaver can upload a photo", goerPhoto.status === 201, `got ${goerPhoto.status}`);
+
+      const goerLeaves = await call(base, "DELETE", `/clubs/${lID}/membership`, { token: goer.body.token });
+      check("a member can leave after talking", goerLeaves.status === 200, `got ${goerLeaves.status}`);
+      const lAfter = await call(base, "GET", `/clubs/${lID}/threads`, { token: lTok });
+      const lThread = lAfter.body.threads.find((t) => t.id === said.body.thread.id);
+      check(
+        "leaving takes your comments",
+        lThread?.comments.length === 1 && lThread.comments[0].id === hostSaid,
+        JSON.stringify(lThread?.comments)
+      );
+      check("and your likes", lThread?.comments[0].likes === 0, JSON.stringify(lThread?.comments[0]));
+      const photoGone = await call(base, "GET", `/media/${goerPhoto.body.media?.id}`, { token: lTok });
+      check("and your photos", photoGone.status === 404, `got ${photoGone.status}`);
+
+      const lState = await call(base, "GET", `/clubs/${lID}`, { token: lTok });
+      check(
+        "the server says it does both",
+        lState.body.features?.leaversForgotten === true && lState.body.features?.invitePreview === true,
+        JSON.stringify(lState.body.features)
+      );
+
+      // --- removing somebody retires the codes they could reuse ------
+      const shared = await call(base, "POST", `/clubs/${lID}/invites`, { token: lTok, body: { uses: 5 } });
+      const stays = await call(base, "POST", "/join", { body: { code: shared.body.code, displayName: "Stays" } });
+      const goes = await call(base, "POST", "/join", { body: { code: shared.body.code, displayName: "Goes" } });
+      check("two join on one code", stays.status === 201 && goes.status === 201,
+        `got ${stays.status} and ${goes.status}`);
+      const lRoster = await call(base, "GET", `/clubs/${lID}`, { token: lTok });
+      const goesRow = lRoster.body.members.find((m) => m.displayName === "Goes");
+      const kicked = await call(base, "DELETE", `/clubs/${lID}/members/${goesRow.id}`, { token: lTok });
+      check("the host removes one of them", kicked.status === 200, `got ${kicked.status}`);
+
+      const comeBack = await call(base, "POST", "/join", { body: { code: shared.body.code, displayName: "Goes again" } });
+      check("the code they joined with no longer works", comeBack.status === 404, `got ${comeBack.status}`);
+      const stillIn = await call(base, "GET", "/me", { token: stays.body.token });
+      check("whoever joined on it before stays in", stillIn.status === 200, `got ${stillIn.status}`);
+      const fresh = await call(base, "POST", `/clubs/${lID}/invites`, { token: lTok, body: { uses: 5 } });
+      const newcomer = await call(base, "POST", "/join", { body: { code: fresh.body.code, displayName: "Newcomer" } });
+      check("a new code works", newcomer.status === 201, `got ${newcomer.status}`);
+      check(
+        "and the server says it retires codes",
+        lRoster.body.features?.removalRetiresInvites === true,
+        JSON.stringify(lRoster.body.features)
+      );
+    }
 
     // --- backups ---------------------------------------------------
     //
@@ -541,6 +747,201 @@ const main = async () => {
     const rmBook = await call(base, "DELETE", `/books/${auto.body.book.id}`, { token: host });
     check("the host can remove a book", rmBook.status === 200);
 
+    // --- Washi: colours, codes, replies, likes, media, GIFs, reviews ----
+    {
+      const colored = await call(base, "POST", "/clubs", {
+        auth: basic, body: { name: "Colour Club", displayName: "Maya", color: 4, memberColor: 3 },
+      });
+      const cHost = colored.body.token;
+      const cid = colored.body.club.id;
+      const cView = await call(base, "GET", `/clubs/${cid}`, { token: cHost });
+      check("the host starts with the colour they picked", cView.body.you.color === 3, JSON.stringify(cView.body.you));
+      check("the group keeps its own colour", cView.body.club.color === 4);
+      check("the group says what this server can do", cView.body.features?.replies === true && cView.body.features?.media === true
+        && cView.body.features?.gifs === true && cView.body.features?.maxVideoSeconds === 60, JSON.stringify(cView.body.features));
+
+      const first = await call(base, "POST", `/clubs/${cid}/invites`, { token: cHost, body: { uses: 50 } });
+      const replaced = await call(base, "POST", `/clubs/${cid}/invites`, { token: cHost, body: { uses: 50, replace: true } });
+      const stale = await call(base, "POST", "/join", { body: { code: first.body.code, displayName: "Late" } });
+      check("a new code takes the old one back", stale.status === 404, `got ${stale.status}`);
+      const typed = replaced.body.code.toLowerCase().replace(/^(...)/, "$1 ");
+      const priya = await call(base, "POST", "/join", { body: { code: typed, displayName: "Priya", color: 11 } });
+      check("a code is found however it is typed", priya.status === 201, `got ${priya.status}`);
+      const pTok = priya.body.token;
+      const pView = await call(base, "GET", `/clubs/${cid}`, { token: pTok });
+      check("a member joins as the colour they picked", pView.body.you.color === 11);
+      check("everyone sees each other's colours", pView.body.members.map((m) => m.color).join(",") === "3,11", JSON.stringify(pView.body.members));
+      const recolor = await call(base, "PATCH", `/clubs/${cid}/membership`, { token: pTok, body: { color: 7 } });
+      check("a member can change their colour", recolor.status === 200 && recolor.body.you.color === 7);
+      const badColor = await call(base, "PATCH", `/clubs/${cid}/membership`, { token: pTok, body: { color: 16 } });
+      check("there are sixteen colours", badColor.status === 400, `got ${badColor.status}`);
+      const noColor = await call(base, "PATCH", `/clubs/${cid}/membership`, { token: pTok, body: { color: null } });
+      check("a colour can be unpicked", noColor.body.you.color === null);
+      await call(base, "PATCH", `/clubs/${cid}/membership`, { token: pTok, body: { color: 7 } });
+
+      const book = await call(base, "POST", `/clubs/${cid}/books`, { token: cHost, body: { sourceRef: "calibre:pride", title: "Pride and Prejudice" } });
+      const pid = book.body.book.id;
+      await call(base, "POST", `/books/${pid}/readers`, { token: pTok });
+
+      // replies and likes
+      const root = await call(base, "POST", `/clubs/${cid}/threads`, {
+        token: cHost, body: { bookId: pid, body: "Mr. Collins!", anchor: { exact: "It is a truth universally acknowledged" } },
+      });
+      const tid = root.body.thread.id;
+      const rootID = root.body.thread.comments[0].id;
+      check("a comment carries its author's colour", root.body.thread.comments[0].color === 3);
+      check("a comment says who wrote it, within the group", typeof root.body.thread.comments[0].authorId === "string");
+      const reply = await call(base, "POST", `/threads/${tid}/comments`, { token: pTok, body: { body: "Worse every chapter.", replyTo: rootID } });
+      const replyRow = reply.body.thread.comments[1];
+      check("a reply names the comment it answers", reply.status === 201 && replyRow.replyTo === rootID, JSON.stringify(replyRow));
+      const other = await call(base, "POST", `/clubs/${cid}/threads`, {
+        token: cHost, body: { bookId: pid, body: "Elsewhere", anchor: { exact: "another passage" } },
+      });
+      const across = await call(base, "POST", `/threads/${tid}/comments`, {
+        token: pTok, body: { body: "x", replyTo: other.body.thread.comments[0].id },
+      });
+      check("a reply cannot reach into another thread", across.status === 404, `got ${across.status}`);
+
+      const like = await call(base, "PUT", `/comments/${rootID}/like`, { token: pTok });
+      check("a comment can be liked", like.status === 200 && like.body.likes === 1 && like.body.liked === true, JSON.stringify(like.body));
+      await call(base, "PUT", `/comments/${rootID}/like`, { token: pTok });
+      const seenLikes = await call(base, "GET", `/clubs/${cid}/threads?book=${pid}`, { token: cHost });
+      const rootSeen = seenLikes.body.threads.find((t) => t.id === tid).comments[0];
+      check("a like counts once", rootSeen.likes === 1);
+      check("you can tell which likes are yours", rootSeen.liked === false);
+      const unlike = await call(base, "DELETE", `/comments/${rootID}/like`, { token: pTok });
+      check("a like can be taken back", unlike.body.likes === 0 && unlike.body.liked === false);
+      const outsider = await call(base, "PUT", `/comments/${rootID}/like`, { token: sam });
+      check("nobody outside the group can like", outsider.status === 404, `got ${outsider.status}`);
+
+      // photos and videos
+      const notMedia = await upload(base, `/clubs/${cid}/media`, pTok, Buffer.from("just some text, long enough"));
+      check("a file that is not a photo or video is refused", notMedia.status === 415, `got ${notMedia.status}`);
+      const tooBig = await upload(base, `/clubs/${cid}/media`, pTok, Buffer.concat([JPEG, Buffer.alloc(1100 * 1024)]));
+      check("an upload over the limit is refused", tooBig.status === 413, `got ${tooBig.status}`);
+      const longVideo = await upload(base, `/clubs/${cid}/media?duration=75`, pTok, MP4);
+      check("a video over a minute is refused", longVideo.status === 413, `got ${longVideo.status}`);
+      const photo = await upload(base, `/clubs/${cid}/media?width=1200&height=900`, pTok, JPEG, "image/png");
+      check("a photo uploads", photo.status === 201 && photo.body.media?.kind === "photo", JSON.stringify(photo.body));
+      check("what it is comes from its bytes", photo.body.media?.type === "image/jpeg");
+      const video = await upload(base, `/clubs/${cid}/media?duration=12.5`, pTok, MP4);
+      check("a short video uploads", video.status === 201 && video.body.media?.kind === "video" && video.body.media?.duration === 12.5);
+      const strangerUpload = await upload(base, `/clubs/${cid}/media`, sam, JPEG);
+      check("only the group can upload to it", strangerUpload.status === 401, `got ${strangerUpload.status}`);
+
+      const pictured = await call(base, "POST", `/threads/${tid}/comments`, {
+        token: pTok, body: { attachments: [{ kind: "photo", id: photo.body.media.id }, { kind: "video", id: video.body.media.id }] },
+      });
+      const pictureRow = pictured.body.thread?.comments?.at(-1);
+      check("a comment can be only a photo and a video", pictured.status === 201 && pictureRow?.attachments?.length === 2, JSON.stringify(pictureRow));
+      check("an attachment says how big it is", pictureRow?.attachments?.[0]?.width === 1200 && pictureRow?.attachments?.[0]?.url === `media/${photo.body.media.id}`);
+      const reused = await call(base, "POST", `/threads/${tid}/comments`, {
+        token: pTok, body: { body: "again", attachments: [{ kind: "photo", id: photo.body.media.id }] },
+      });
+      check("one upload goes on one comment", reused.status === 400, `got ${reused.status}`);
+      const hostUpload = await upload(base, `/clubs/${cid}/media`, cHost, JPEG);
+      const borrowed = await call(base, "POST", `/threads/${tid}/comments`, {
+        token: pTok, body: { attachments: [{ kind: "photo", id: hostUpload.body.media.id }] },
+      });
+      check("nobody can post someone else's upload", borrowed.status === 400, `got ${borrowed.status}`);
+      const empty = await call(base, "POST", `/threads/${tid}/comments`, { token: pTok, body: { attachments: [] } });
+      check("a comment still needs something in it", empty.status === 400);
+
+      const fetched = await fetch(`${base}/media/${photo.body.media.id}`, { headers: { authorization: `Bearer ${cHost}` } });
+      const fetchedBytes = Buffer.from(await fetched.arrayBuffer());
+      check("a member can fetch a photo", fetched.status === 200 && fetchedBytes.equals(JPEG), `got ${fetched.status}`);
+      check("it is served as what it is", fetched.headers.get("content-type") === "image/jpeg" && fetched.headers.get("x-content-type-options") === "nosniff");
+      const part = await fetch(`${base}/media/${video.body.media.id}`, { headers: { authorization: `Bearer ${cHost}`, range: "bytes=0-9" } });
+      check("a video can be fetched in parts", part.status === 206 && (await part.arrayBuffer()).byteLength === 10, `got ${part.status}`);
+      const peek = await fetch(`${base}/media/${photo.body.media.id}`, { headers: { authorization: `Bearer ${sam}` } });
+      check("nobody outside the group sees its photos", peek.status === 404, `got ${peek.status}`);
+      const anonPeek = await fetch(`${base}/media/${photo.body.media.id}`);
+      check("a photo needs a member's token", anonPeek.status === 401, `got ${anonPeek.status}`);
+
+      const doomed = await call(base, "POST", `/threads/${tid}/comments`, { token: cHost, body: { body: "to be deleted", replyTo: replyRow.id } });
+      const doomedID = doomed.body.thread.comments.at(-1).id;
+      const under = await call(base, "POST", `/threads/${tid}/comments`, { token: pTok, body: { body: "under it", replyTo: doomedID } });
+      const underID = under.body.thread.comments.at(-1).id;
+      await call(base, "DELETE", `/comments/${doomedID}`, { token: cHost });
+      const moved = (await call(base, "GET", `/clubs/${cid}/threads?book=${pid}`, { token: pTok })).body.threads
+        .find((t) => t.id === tid).comments.find((c) => c.id === underID);
+      check("deleting a comment moves its replies up a level", moved?.replyTo === replyRow.id, JSON.stringify(moved));
+
+      await call(base, "DELETE", `/comments/${pictureRow.id}`, { token: pTok });
+      const afterDelete = await fetch(`${base}/media/${photo.body.media.id}`, { headers: { authorization: `Bearer ${cHost}` } });
+      check("deleting a comment deletes its photos", afterDelete.status === 404, `got ${afterDelete.status}`);
+
+      // GIFs
+      const search = await call(base, "GET", `/clubs/${cid}/gifs?q=wave`, { token: pTok });
+      check("GIFs can be searched through the server", search.status === 200 && search.body.gifs?.length === 1 && search.body.gifs[0].id === "abc123XYZ", JSON.stringify(search.body));
+      check("the phone never sees the key or Giphy's addresses",
+        !JSON.stringify(search.body).includes("test-giphy-key") && !JSON.stringify(search.body).includes("giphy.com"));
+      check("the server asked Giphy with its key", giphy.asked.some((a) => a.startsWith("/v1/gifs/search") && a.includes("q=wave")));
+      const trending = await call(base, "GET", `/clubs/${cid}/gifs`, { token: pTok });
+      check("no words shows what is trending", trending.status === 200 && giphy.asked.some((a) => a.startsWith("/v1/gifs/trending")));
+      const gifSearchOutside = await call(base, "GET", `/clubs/${cid}/gifs?q=x`, { token: sam });
+      check("searching GIFs needs the group's token", gifSearchOutside.status === 401, `got ${gifSearchOutside.status}`);
+      const gif = await fetch(`${base}/gifs/abc123XYZ`, { headers: { authorization: `Bearer ${pTok}` } });
+      check("a GIF comes through the server", gif.status === 200 && gif.headers.get("content-type") === "image/gif", `got ${gif.status}`);
+      const badGif = await fetch(`${base}/gifs/..%2Fetc`, { headers: { authorization: `Bearer ${pTok}` } });
+      check("only Giphy ids are fetched", badGif.status === 404, `got ${badGif.status}`);
+      const gifComment = await call(base, "POST", `/threads/${tid}/comments`, {
+        token: pTok, body: { attachments: [{ kind: "gif", id: "abc123XYZ", width: 200, height: 150 }] },
+      });
+      const gifRow = gifComment.body.thread?.comments?.at(-1);
+      check("a comment can be a GIF", gifComment.status === 201 && gifRow?.attachments?.[0]?.url === "gifs/abc123XYZ", JSON.stringify(gifRow));
+
+      // reviews
+      const hostReviewed = await call(base, "PUT", `/books/${pid}/review`, { token: cHost, body: { rating: 5 } });
+      check("a review needs a rating", (await call(base, "PUT", `/books/${pid}/review`, { token: cHost, body: { text: "words" } })).status === 400);
+      check("the host can review their own suggestion", hostReviewed.status === 200);
+      const hostReview = hostReviewed.body.book.readers.find((r) => r.isYou);
+      check("a review is kept with its rating", hostReview?.reviewed === true && hostReview?.rating === 5);
+      check("one review is not everyone", hostReviewed.body.book.status === "open" && hostReviewed.body.book.reviewed === 1);
+      const quiet = await call(base, "PUT", `/books/${pid}/review`, {
+        token: pTok, body: { rating: 4, text: "Slow first half.", shareWords: false },
+      });
+      check("when everyone has reviewed, the group has finished together", quiet.body.book.status === "finished", JSON.stringify(quiet.body.book?.status));
+      const hostSees = await call(base, "GET", `/clubs/${cid}`, { token: cHost });
+      const pRow = hostSees.body.finished.find((b) => b.id === pid)?.readers.find((r) => r.displayName === "Priya");
+      check("words kept from the group stay kept", pRow?.review === null && pRow?.rating === 4 && pRow?.reviewed === true, JSON.stringify(pRow));
+      const pSees = quiet.body.book.readers.find((r) => r.isYou);
+      check("you always see your own words", pSees?.review === "Slow first half." && pSees?.sharesWords === false);
+      const unreview = await call(base, "DELETE", `/books/${pid}/review`, { token: pTok });
+      check("a review can be taken back", unreview.status === 200 && unreview.body.book.readers.find((r) => r.isYou).reviewed === false);
+      const outsiderReview = await call(base, "PUT", `/books/${pid}/review`, { token: sam, body: { rating: 3 } });
+      check("only the group reviews its books", outsiderReview.status === 404, `got ${outsiderReview.status}`);
+
+      // reports
+      const selfReport = await call(base, "POST", `/clubs/${cid}/reports`, { token: pTok, body: { memberId: pView.body.you.id } });
+      check("nobody reports themselves", selfReport.status === 400, `got ${selfReport.status}`);
+      const hostID = pView.body.members.find((m) => m.role === "owner").id;
+      const report = await call(base, "POST", `/clubs/${cid}/reports`, {
+        token: pTok, body: { memberId: hostID, commentId: rootID, note: "Spoilers in chapter one" },
+      });
+      check("a member can tell the host", report.status === 201, `got ${report.status}`);
+      const wrongComment = await call(base, "POST", `/clubs/${cid}/reports`, {
+        token: pTok, body: { memberId: hostID, commentId: replyRow.id },
+      });
+      check("a reported comment has to be theirs", wrongComment.status === 404, `got ${wrongComment.status}`);
+      const memberList = await call(base, "GET", `/clubs/${cid}/reports`, { token: pTok });
+      check("only the host reads reports", memberList.status === 403, `got ${memberList.status}`);
+      const hostList = await call(base, "GET", `/clubs/${cid}/reports`, { token: cHost });
+      const r0 = hostList.body.reports?.[0];
+      check("the host sees what was reported", r0?.note === "Spoilers in chapter one" && r0?.comment?.body === "Mr. Collins!" && r0?.member?.displayName === "Maya", JSON.stringify(r0));
+      check("the host is told there are reports", (await call(base, "GET", `/clubs/${cid}`, { token: cHost })).body.reports === 1);
+      check("members are not", (await call(base, "GET", `/clubs/${cid}`, { token: pTok })).body.reports === 0);
+      const dismissed = await call(base, "DELETE", `/reports/${r0.id}`, { token: cHost });
+      check("the host can dismiss a report", dismissed.status === 200 && (await call(base, "GET", `/clubs/${cid}`, { token: cHost })).body.reports === 0);
+
+      // the group's media folder goes with the group
+      await upload(base, `/clubs/${cid}/media`, pTok, JPEG);
+      const hadFolder = (await readdir(join(dir, "media")).catch(() => [])).includes(cid);
+      await call(base, "DELETE", `/clubs/${cid}`, { token: cHost });
+      const stillFolder = (await readdir(join(dir, "media")).catch(() => [])).includes(cid);
+      check("disbanding a group deletes its photos", hadFolder && !stillFolder);
+    }
+
     const samDisband = await call(base, "DELETE", `/clubs/${gid}`, { token: sam });
     check("only the host disbands", samDisband.status === 403);
     const disband = await call(base, "DELETE", `/clubs/${gid}`, { token: host });
@@ -603,6 +1004,21 @@ const main = async () => {
     check("a backup needs a login", anonBack.status === 401, `got ${anonBack.status}`);
     const notObject = await call(base, "PUT", "/accounts/me/profile", { auth: brother, body: { profile: [1, 2] } });
     check("a backup must be an object", notObject.status === 400, `got ${notObject.status}`);
+
+    // A long Backlog: four hundred titles of about two and a half
+    // kilobytes each, over the old 512 KB limit and well under the new.
+    const entry = { id: "urn:x", title: "A title", summary: "b".repeat(2400) };
+    const backlog = Array.from({ length: 400 }, (_, i) => ({ id: `t${i}`, entry: { ...entry, id: `urn:${i}` } }));
+    const big = await call(base, "PUT", "/accounts/me/profile", { auth: brother, body: { profile: { name: "Bro", ratings: {}, backlog } } });
+    check("a backup with a long Backlog is taken", big.status === 200, `got ${big.status}`);
+    const bigBack = await call(base, "GET", "/accounts/me/profile", { auth: brother });
+    check("the long Backlog comes back whole", bigBack.body.profile?.backlog?.length === 400, `got ${bigBack.body.profile?.backlog?.length}`);
+    const huge = await sendAlone(base, "PUT", "/accounts/me/profile", brother,
+      JSON.stringify({ profile: { name: "Bro", ratings: {}, pad: "x".repeat(5 * 1024 * 1024) } }));
+    check("a backup over 4 MB is refused", huge === 400 || huge === "reset", `got ${huge}`);
+    const kept = await call(base, "GET", "/accounts/me/profile", { auth: brother });
+    check("a refused backup leaves the last one", kept.body.profile?.backlog?.length === 400, `got ${kept.status}`);
+    await call(base, "PUT", "/accounts/me/profile", { auth: brother, body: { profile } });
 
     const brotherLists = await call(base, "GET", "/accounts", { auth: brother });
     check("an account cannot see the others", brotherLists.status === 403, `got ${brotherLists.status}`);
@@ -778,8 +1194,88 @@ const main = async () => {
       headers: { authorization: basicFor("latecomer", latecomer.body.password), "x-forwarded-uri": "/opds", ...guesser },
     });
     check("a locked-out address is refused even the right password", guesserRight.status === 429, `got ${guesserRight.status}`);
+    // --- media in backups ----------------------------------------------
+    {
+      const from = join(dir, "mirror-from");
+      const to = join(dir, "mirror-to");
+      await mkdir(join(from, "clubA"), { recursive: true });
+      await writeFile(join(from, "clubA", "photo1"), "one");
+      const firstRun = await mirrorMedia(from, to);
+      const copied = await readdir(join(to, "clubA"));
+      check("backups copy photos and videos", firstRun.copied === 1 && copied.includes("photo1"), JSON.stringify(firstRun));
+      const again = await mirrorMedia(from, to);
+      check("a second run copies nothing new", again.copied === 0);
+      await unlink(join(from, "clubA", "photo1"));
+      await mirrorMedia(from, to);
+      check("a photo deleted from the group leaves the backup too", !(await readdir(join(to, "clubA"))).includes("photo1"));
+      await writeFile(join(from, "clubA", "photo2"), "two");
+      await mirrorMedia(from, to);
+      const missing = await mirrorMedia(join(dir, "mirror-gone"), to);
+      check(
+        "a media folder that is not there takes nothing out of the backup",
+        missing.removed === 0 && (await readdir(join(to, "clubA"))).includes("photo2"),
+        JSON.stringify(missing)
+      );
+    }
+
+    // --- a server with no Giphy key -------------------------------------
+    {
+      const offPort = port + 2;
+      const offBase = `http://127.0.0.1:${offPort}`;
+      await mkdir(join(dir, "off"), { recursive: true });
+      const off = spawn(process.execPath, [join(HERE, "server.mjs")], {
+        env: {
+          ...process.env,
+          CLUB_PORT: String(offPort),
+          AUTH_PORT: String(authPort + 2),
+          CLUB_HOST: "127.0.0.1",
+          CLUB_DB: join(dir, "off", "club.db"),
+          ADMIN_USERNAME: ADMIN.user,
+          ADMIN_PASSWORD: ADMIN.pass,
+          BACKUP_INTERVAL_HOURS: "0",
+          GIPHY_API_KEY: "",
+        },
+        stdio: "ignore",
+      });
+      try {
+        for (let i = 0; i < 100; i++) {
+          try {
+            if ((await fetch(offBase + "/healthz")).ok) break;
+          } catch {}
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        const og = await call(offBase, "POST", "/clubs", { auth: basic, body: { name: "No GIFs" } });
+        const ogView = await call(offBase, "GET", `/clubs/${og.body.club.id}`, { token: og.body.token });
+        check("without a key the group says there are no GIFs", ogView.body.features?.gifs === false, JSON.stringify(ogView.body.features));
+        const ogSearch = await call(offBase, "GET", `/clubs/${og.body.club.id}/gifs?q=hi`, { token: og.body.token });
+        check("without a key GIF search is off", ogSearch.status === 404, `got ${ogSearch.status}`);
+
+        // Wrong codes are limited; right ones are not. On this second
+        // server, so the lockout cannot spill into the tests above.
+        const ogInvite = await call(offBase, "POST", `/clubs/${og.body.club.id}/invites`, {
+          token: og.body.token,
+          body: { uses: 50 },
+        });
+        let goodJoins = 0;
+        for (let i = 0; i < 12; i++) {
+          const r = await call(offBase, "POST", "/join", { body: { code: ogInvite.body.code, displayName: `Guest ${i}` } });
+          if (r.status === 201) goodJoins++;
+        }
+        check("a dozen people can join in a row", goodJoins === 12, `${goodJoins} joined`);
+        for (let i = 0; i < 10; i++) {
+          await call(offBase, "POST", i % 2 ? "/join" : "/join/preview", { body: { code: `WRONG${i}`, displayName: "Guesser" } });
+        }
+        const lockedPeek = await call(offBase, "POST", "/join/preview", { body: { code: ogInvite.body.code } });
+        check("ten wrong codes stop looking", lockedPeek.status === 429, `got ${lockedPeek.status}`);
+        const lockedJoin = await call(offBase, "POST", "/join", { body: { code: ogInvite.body.code, displayName: "Late" } });
+        check("and joining, even with a right one", lockedJoin.status === 429, `got ${lockedJoin.status}`);
+      } finally {
+        off.kill("SIGTERM");
+      }
+    }
   } finally {
     child.kill("SIGTERM");
+    giphy.server.close();
     await rm(dir, { recursive: true, force: true });
   }
 

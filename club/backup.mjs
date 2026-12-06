@@ -16,7 +16,7 @@
 // host: a backup is only correct if it is taken through SQLite, and
 // the process that already has the handle is the one that can.
 
-import { mkdir, readdir, unlink, stat } from "node:fs/promises";
+import { mkdir, readdir, unlink, stat, copyFile, rm, constants } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -77,8 +77,57 @@ async function newest(dir) {
   return (await stat(join(dir, last)).catch(() => null))?.mtimeMs ?? null;
 }
 
+/// Copies the photos and videos posted in comments beside the database
+/// snapshots, into `<dir>/media`.
+///
+/// A mirror rather than a snapshot per backup. Files are named by id
+/// and never change, so only new ones are copied, and a run is cheap.
+/// One deleted from a group — a comment deleted, a group disbanded —
+/// is deleted here too: the backup holds what the groups hold now, so
+/// an older database restored from it may point at a few photos that
+/// were taken back since. Deleting is always someone's decision here,
+/// never an accident of the service, which is what makes that fair.
+export async function mirrorMedia(from, to) {
+  let copied = 0;
+  let removed = 0;
+  const safe = (name) => /^[A-Za-z0-9_-]+$/.test(name);
+  const list = async (path) => (await readdir(path).catch(() => [])).filter(safe);
+
+  // A media folder that cannot be read is an accident — deleted by
+  // hand, or MEDIA_DIR pointed somewhere else — not anyone's decision,
+  // and the mirror is what is left to recover from. Take nothing out of
+  // it then; the next run with the folder back carries on as before.
+  if (!(await readdir(from).then(() => true, () => false))) return { copied, removed };
+
+  for (const club of await list(from)) {
+    await mkdir(join(to, club), { recursive: true });
+    const have = new Set(await list(join(to, club)));
+    for (const name of await list(join(from, club))) {
+      if (have.has(name)) continue;
+      await copyFile(join(from, club, name), join(to, club, name), constants.COPYFILE_EXCL).catch(() => {});
+      copied++;
+    }
+  }
+  const live = new Set(await list(from));
+  for (const club of await list(to)) {
+    if (!live.has(club)) {
+      await rm(join(to, club), { recursive: true, force: true });
+      removed++;
+      continue;
+    }
+    const keep = new Set(await list(join(from, club)));
+    for (const name of await list(join(to, club))) {
+      if (!keep.has(name)) {
+        await unlink(join(to, club, name)).catch(() => {});
+        removed++;
+      }
+    }
+  }
+  return { copied, removed };
+}
+
 /// Takes one backup now. Throws if it could not be written or read back.
-export async function backupNow(db, { dir, keep }) {
+export async function backupNow(db, { dir, keep, mediaDir }) {
   await mkdir(dir, { recursive: true });
   const file = join(dir, `club-${stamp()}.db`);
 
@@ -97,7 +146,8 @@ export async function backupNow(db, { dir, keep }) {
   }
 
   const pruned = await prune(dir, keep);
-  return { file, pruned };
+  const media = mediaDir ? await mirrorMedia(mediaDir, join(dir, "media")) : null;
+  return { file, pruned, media };
 }
 
 /// Starts the backup loop and returns a handle that stops it.
@@ -110,6 +160,7 @@ export function startBackups(db, {
   dir,
   keep = 14,
   intervalHours = 24,
+  mediaDir,
   log = console.log,
   warn = console.error,
 } = {}) {
@@ -122,8 +173,9 @@ export function startBackups(db, {
 
   const run = async (why) => {
     try {
-      const { file, pruned } = await backupNow(db, { dir, keep });
-      log(`backup: ${file}${pruned ? ` (pruned ${pruned})` : ""} [${why}]`);
+      const { file, pruned, media } = await backupNow(db, { dir, keep, mediaDir });
+      const mediaNote = media && (media.copied || media.removed) ? `, media +${media.copied} -${media.removed}` : "";
+      log(`backup: ${file}${pruned ? ` (pruned ${pruned})` : ""}${mediaNote} [${why}]`);
     } catch (error) {
       // Never fatal. A server that will not serve because it could not
       // back up is a worse outcome than one that serves and complains.

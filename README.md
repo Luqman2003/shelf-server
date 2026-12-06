@@ -78,7 +78,16 @@ explicitly if the guess is wrong:
 ./install.sh https://box.tailnet-1234.ts.net
 ```
 
-Other values are documented in `.env.example`.
+Other values are documented in `.env.example`. Two you may want for
+groups:
+
+- `GIPHY_API_KEY`, for GIFs in comments. The club service does the
+  searching and fetches the pictures, so the phones in a group never
+  contact Giphy. A key comes from <https://developers.giphy.com> (an
+  "API" app, not the SDK). Blank: no GIF button in the app.
+- `MEDIA_MAX_MB`, `MEDIA_MAX_VIDEO_SECONDS` and `MEDIA_MAX_GROUP_MB`,
+  the caps on photos and short videos in comments: 25 MB a file, 60
+  seconds a video and 2 GB a group unless you change them.
 
 ## Book clubs
 
@@ -98,7 +107,8 @@ that redistributes them.
 
 ```
 POST   /club/clubs                       host credential  -> club + owner token
-POST   /club/clubs/<id>/invites          owner            -> a one-time code
+POST   /club/clubs/<id>/invites          owner            -> a six-character code
+POST   /club/join/preview    {code}                       -> which group, without using it
 POST   /club/join    {code, displayName}                  -> member token + ref
 GET    /club/me                          member
 GET    /club/clubs/<id>                  member           -> roster
@@ -106,18 +116,28 @@ DELETE /club/clubs/<id>/membership       member           -> leaves
 DELETE /club/clubs/<id>/members/<mid>    owner            -> removes somebody
 GET    /club/clubs/<id>/threads          member           -> every passage
 POST   /club/clubs/<id>/threads          member           -> starts one
-POST   /club/threads/<tid>/comments      member           -> replies
+POST   /club/threads/<tid>/comments      member           -> a comment, or a reply to one
 PATCH  /club/comments/<cid>              its author       -> edits it
 DELETE /club/comments/<cid>              its author       -> deletes it
+PUT    /club/comments/<cid>/like         member           -> likes it (DELETE takes it back)
+POST   /club/clubs/<id>/media            member           -> a photo or video to attach
+GET    /club/clubs/<id>/gifs?q=          member           -> GIFs, through this server
+PUT    /club/books/<bid>/review          reader           -> stars, and words if shared
+POST   /club/clubs/<id>/reports          member           -> tells the owner
 ```
 
 You can edit and delete your own words and nobody else's — an owner
 who could rewrite anyone's comment would be a moderator, which is a
 different thing from whoever happens to run the server. An edit is
 recorded as one, so a comment cannot quietly become different words.
-The owner can remove a member; their comments stay in the thread and
-their name does not, because deleting half a conversation would leave
-the other half answering nobody.
+Leaving a group takes your words with you, and so does being removed
+by the owner: your comments, likes, photos and videos in that group go.
+Answers other people wrote stay, moved up a level, so the rest of the
+conversation still reads. Removing someone also retires every invite
+code the group has, so the one they joined with cannot bring them back.
+
+Reports go to the owner and do nothing by themselves; the person
+reported is not told who sent one.
 
 It runs as its own service. The shim spawns scrapers and writes
 `library.txt`, and the people connecting to a club are not the person
@@ -167,6 +187,11 @@ docker compose start club
 Removing the `-wal` and `-shm` files is part of it, not tidying up: a
 stale write-ahead log beside a restored database is how a restore
 turns into a corruption.
+
+Photos and videos posted in comments are files in `data/media`, one
+folder per group, not rows in the database. Each backup run mirrors
+them into `data/backups/media`, in the same layout, so `data/media` can
+be put back from there.
 
 ## Authentication
 

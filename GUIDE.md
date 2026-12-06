@@ -11,15 +11,15 @@ for installing it.
 
 | File | Lines | What it is |
 | --- | --- | --- |
-| `club/server.mjs` | ~1270 | the whole backend: groups, their books, readers' progress and ratings, invites, comments, profile backups, the pairing page, the login check |
+| `club/server.mjs` | ~1990 | the whole backend: groups, their books, readers' progress, ratings and reviews, invites, comments with replies, likes, photos, videos and GIFs, reports, profile backups, the pairing page, the login check |
 | `club/accounts.mjs` | ~340 | one login per person: hashing, the allowlist for non-admins, lockout, asking to join |
-| `club/backup.mjs` | ~150 | snapshots of `club.db`, and the retention that keeps them from eating the disk |
-| `club/test.mjs` | ~790 | 182 end-to-end checks against a real server on a throwaway database |
+| `club/backup.mjs` | ~195 | snapshots of `club.db`, the retention that keeps them from eating the disk, and the mirror of comment photos and videos |
+| `club/test.mjs` | ~1290 | 283 end-to-end checks against a real server on a throwaway database, with a stand-in Giphy |
 | `club/Dockerfile` | 24 | `node:22-alpine`, three files, no dependencies |
 | `Caddyfile` | ~100 | one origin, six routes, one login check |
-| `docker-compose.yml` | ~100 | caddy + opdshelf + club |
+| `docker-compose.yml` | ~130 | caddy + opdshelf + club |
 | `web/setup.html` | ~150 | the QR pairing page, filled in at request time |
-| `install.sh` | ~145 | writes `.env`, starts the stack, prints the credentials once |
+| `install.sh` | ~240 | writes `.env`, starts the stack, prints the credentials once |
 
 There is no build step and no `package.json`. SQLite is built into
 Node 22, so the club is the runtime and one file — which is the point,
@@ -34,7 +34,8 @@ node club/test.mjs
 
 It spawns the real server against a temporary database and drives it
 over HTTP, so what is tested is what a phone would get: status codes,
-tokens, and the refusals. No mocks. A hundred and eighty-two checks, a few seconds.
+tokens, and the refusals. No mocks, except a stand-in for Giphy. Two
+hundred and eighty-three checks, a few seconds.
 
 GitHub Actions runs the same command on Node 22 for every pull request
 and every push to `main` (`.github/workflows/test.yml`), so a red check
@@ -183,12 +184,27 @@ builds everything the group screen shows in one answer, and
 | `PUT /books/:id/progress` | a reader | `{progress}` 0–1; 409 if you have not joined the book |
 | `PUT /books/:id/rating` | a reader | `{rating}` 0.5–5, rounded to half stars, or `null` to clear; 409 if not reading |
 | `PUT /books/:id/seen` | a reader | `{upTo}` ms, the newest comment the app showed; answers `{unread}`; 409 if not reading |
-| `PATCH /clubs/:id/membership` | a member | `{displayName}` (three changes per member, `renames_left`) or `{autoJoin}` |
+| `PUT` / `DELETE /books/:id/review` | a reader | `{rating, text, shareWords}`: see Reviews below; 409 if not reading |
+| `PATCH /clubs/:id/membership` | a member | `{displayName}` (three changes per member, `renames_left`), `{color}` 0–15, or `{autoJoin}` |
 | `PATCH` / `DELETE /books/:id` | the host | finish or remove a book |
 
 The app decides what to send. The server stores a rating only from
 someone reading the book, and never works out averages: the app does
 that from the readers it is sent.
+
+### Reviews and finishing together
+
+A review is a reader row's rating, its words (`review`), whether the
+words are shared (`share_words`) and when (`reviewed_at`). The stars are
+the group's to see the moment you review; the words only if
+`shareWords` is not false. Your own words always come back to you.
+
+Reviewing is separate from the rating the app syncs on its own: only a
+review counts towards finishing. When everyone reading an open book has
+reviewed it, it moves to Finished together (`finishIfEveryoneReviewed`);
+the host can still finish one sooner with `PATCH /books/:id`. Finishing
+sets `finished_at` and clears `expires_at`, and opening it again does
+not bring the deadline back.
 
 ### Unread comments
 
@@ -211,12 +227,91 @@ The first time `seen_at` is added to an existing database, every
 reader starts at "now", so an update does not mark every old comment
 as new.
 
+## Comments: replies, likes, photos, videos and GIFs
+
+| Route | Who | Does |
+| --- | --- | --- |
+| `POST /threads/:id/comments` | a member | `{body, replyTo, attachments}`: `replyTo` names a comment in the same thread |
+| `PUT` / `DELETE /comments/:id/like` | a member | like it or take the like back; answers `{likes, liked}` |
+| `POST /clubs/:id/media` | a member | the file itself as the body, `?duration=` for a video; answers the upload to attach |
+| `GET /media/:id` | a member of its group | the file, honouring a single byte range so a video can start before it has all arrived |
+| `GET /clubs/:id/gifs?q=&offset=` | a member | a Giphy search through this server, trending with no `q`; 404 with no `GIPHY_API_KEY` |
+| `GET /gifs/:id` | a member | the GIF's 200-pixel rendition, fetched from Giphy and handed on |
+
+- **Deleting a comment moves its answers up a level**, to whatever it
+  was itself answering. Replies are other people's words.
+- **An upload is typed from its first bytes**, never from what the
+  phone says: JPEG, PNG, GIF, WebP and HEIC photos, MP4 and QuickTime
+  videos; anything else is a 415. It is capped per file
+  (`MEDIA_MAX_MB`, 25), per video (`MEDIA_MAX_VIDEO_SECONDS`, 60, which
+  the phone keeps to by trimming) and per group (`MEDIA_MAX_GROUP_MB`,
+  2048).
+- **An upload goes up first, then onto a comment by id**, so a slow one
+  never holds a comment hostage. A comment carries four attachments at
+  most; media must be your own upload in this group and not on another
+  comment yet; a GIF is a Giphy id. Uploads nobody used within a day
+  are swept every hour, and a deleted comment's files go with it. A
+  member can upload 30 files in ten minutes and search GIFs 60 times a
+  minute.
+- **The phones never talk to Giphy.** The search and the pictures both
+  go through this server, so the people in a group only ever talk to
+  its host. No key, no GIFs: `features.gifs` is false and the app
+  leaves the button out.
+
+## Reports
+
+| Route | Who | Does |
+| --- | --- | --- |
+| `POST /clubs/:id/reports` | a member | `{memberId, commentId, note}`: someone in the group, optionally one of their comments, and why |
+| `GET /clubs/:id/reports` | the host | what is waiting |
+| `DELETE /reports/:id` | the host | dismiss one |
+
+A report goes to the host and nowhere else, and does nothing by itself.
+The person reported is not told who reported them. The host's count is
+`reports` in the group's state, and is zero for everyone else. A member
+can send ten reports an hour.
+
+## Invites, joining and leaving
+
+- **Codes are six letters and numbers** from a 31-character alphabet
+  with nothing that reads as something else, matched however they are
+  typed. The old 12-letter codes still work. `POST /clubs/:id/invites`
+  with `{replace: true}` takes the old codes back as it makes a new one.
+- **`POST /join/preview` `{code}`** answers which group a code is for —
+  its name, colour, host and size — without using the code up, so the
+  join screen can show it first.
+- **Only wrong codes count toward the limit**: ten in ten minutes
+  across the whole server (behind `tailscale serve` everyone arrives
+  from one address anyway), and looking and joining share it. Every
+  join used to count, which locked out the rest of a group invited all
+  at once.
+- **Removing a member retires every invite code** the group has. The
+  one they joined with would otherwise let them back in under another
+  name. Members already in stay; the host makes a fresh code.
+- **Leaving, or being removed, takes your words.** Your comments,
+  likes, photos and videos in that group go; a thread left with nothing
+  in it goes; reports about you go. Answers others wrote to your
+  comments stay, moved up a level. The app says so before either
+  happens.
+
+## What a server can do: `features`
+
+The group's state carries `features`: `colors`, `replies`, `likes`,
+`media`, `gifs`, `reviews`, `reports`, `leaversForgotten`,
+`removalRetiresInvites`, `invitePreview`, and the limits
+`maxUploadMB` and `maxVideoSeconds`. An app newer than the server
+leaves out what it cannot do; a server without the field predates all
+of them. **Add a flag when you add something the app has to know
+about.**
+
 ## Profile backups
 
 `GET` / `PUT /accounts/me/profile`, for **any signed-in account, for
 itself only**: there is no way to name someone else's. The body is
 stored as given in the `profile` table (`account`, `body`,
-`updated_at`), up to 512 KB, and the server never looks inside it.
+`updated_at`), up to 4 MB, and the server never looks inside it. The
+Backlog is most of that: each title is a catalog entry of a couple of
+kilobytes.
 `GET` answers 404 until the first save. Deleting an account deletes its
 backup.
 
@@ -291,14 +386,17 @@ find. That is one of two things:
 | --- | --- |
 | Create a club | the host credential |
 | Mint an invite | the owner |
-| Join | anyone with a code (rate limited) |
-| Leave | yourself — the owner only when last out |
-| Remove a member | the owner |
+| Look at an invite, join | anyone with a code (rate limited) |
+| Leave | yourself — the owner only when last out; your words go with you |
+| Remove a member | the owner; their words go, and every invite code |
 | Edit or delete a comment | its author, nobody else |
+| Reply, like, post photos, videos and GIFs | any member |
+| Report a member or a comment | any member, to the owner |
+| See and dismiss reports | the owner |
 | Suggest a book, join reading it | any member |
-| Set progress, a rating, or what you have read | yourself, on a book you are reading |
-| Rename yourself | yourself, three times per group |
-| Finish or remove a book, change the group's rules | the owner |
+| Set progress, a rating, a review, or what you have read | yourself, on a book you are reading |
+| Rename yourself, change your colour | yourself; three renames per group |
+| Finish or remove a book, change the group's rules and colour | the owner |
 | Read or write a profile backup | the signed-in account, its own only |
 
 An owner who could rewrite anyone's comment would be a moderator,
@@ -324,6 +422,15 @@ nobody has ever read is a guess.
 One is taken at startup **unless there is already a recent one**.
 Without that check a restarting container writes a backup per boot and
 `BACKUP_KEEP` restarts push out every real one.
+
+Photos and videos posted in comments are files in `data/media`, one
+folder per group, not rows, so each run also mirrors them into
+`<BACKUP_DIR>/media`. A mirror, not a copy per snapshot: files are named
+by id and never change, so only new ones are copied. One deleted from a
+group is deleted from the mirror too, so an older database restored
+from it may point at a few pictures that were taken back since. A media
+folder that cannot be read at all takes nothing out of the mirror: that
+is an accident, not a decision, and the mirror is what is left.
 
 Restoring is in the README. The step people skip is removing the stale
 `-wal` and `-shm`, which is how a restore becomes a corruption.
@@ -400,8 +507,10 @@ install.sh         first run; idempotent
 club/server.mjs    routes top to bottom, in the order a client meets them
 club/backup.mjs    snapshot, verify, prune
 club/accounts.mjs  logins, the non-admin allowlist, lockout
-club/test.mjs      182 checks; run it
+club/test.mjs      283 checks; run it
 web/setup.html     pairing page; tokens filled in at request time
 data/books/        what OPDShelf serves — shared with shelf-novels
 data/club.db       the club; backups beside it in data/backups
+data/media/        photos and videos from comments, one folder per group;
+                   mirrored into data/backups/media
 ```
