@@ -124,6 +124,7 @@ POST   /club/clubs/<id>/media            member           -> a photo or video to
 GET    /club/clubs/<id>/gifs?q=          member           -> GIFs, through this server
 PUT    /club/books/<bid>/review          reader           -> stars, and words if shared
 POST   /club/clubs/<id>/reports          member           -> tells the owner
+GET    /club/clubs/<id>/activity?since= member          -> replies, comments, joins, suggestions
 ```
 
 You can edit and delete your own words and nobody else's — an owner
@@ -138,6 +139,13 @@ code the group has, so the one they joined with cannot bring them back.
 
 Reports go to the owner and do nothing by themselves; the person
 reported is not told who sent one.
+
+Activity is what happened in a group that is about you: replies to your
+comments, comments in a book you are reading (only up to where you have
+read, so nothing is spoiled), people who joined and books suggested
+since you joined. The app asks each group for it and posts its own
+notifications. There is no push service in the middle, and no server
+learns what you mute. It covers the last 30 days, at most 100 events.
 
 It runs as its own service. The shim spawns scrapers and writes
 `library.txt`, and the people connecting to a club are not the person
