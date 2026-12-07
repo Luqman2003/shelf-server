@@ -9,3 +9,6 @@ data/
 
 # Installed by npm in discover/.
 node_modules/
+
+# Personal reading notes, kept local
+GUIDE.md
