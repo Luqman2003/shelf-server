@@ -21,9 +21,10 @@ Then, if you want something filling the shelf for you:
 | | |
 | --- | --- |
 | light novels | [shelf-novels](https://github.com/Luqman2003/shelf-novels) |
-| manga | [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) |
+| manga | [shelf-manga](https://github.com/Luqman2003/shelf-manga), which runs on [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) |
 
-Both are add-ons. Neither is required, and the app works with any
+Each brings a web page for searching and adding, at `/discover/` and
+`/manga/` on your server's address. Both are add-ons. Neither is required, and the app works with any
 catalog that speaks OPDS 1.2 — somebody else's Calibre included.
 
 ## What it is

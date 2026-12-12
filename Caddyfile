@@ -39,6 +39,11 @@
 }
 
 :80 {
+	# Each add-on has a web page at its own address, and the page's links
+	# are relative to it, so they need the slash.
+	redir /discover /discover/
+	redir /manga /manga/
+
 	handle_path /discover/* {
 		import signed_in fetch
 		reverse_proxy {$DISCOVER_UPSTREAM:discover:3001}
