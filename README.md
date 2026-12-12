@@ -140,6 +140,11 @@ code the group has, so the one they joined with cannot bring them back.
 Reports go to the owner and do nothing by themselves; the person
 reported is not told who sent one.
 
+A short list of slurs is refused wherever someone's words reach the
+others: comments, shared reviews, people's names and groups' names. Add
+your own with `BLOCKED_WORDS` in `.env`. Passages from the book are not
+checked, and neither are photos.
+
 Activity is what happened in a group that is about you: replies to your
 comments, comments in a book you are reading (only up to where you have
 read, so nothing is spoiled), people who joined and books suggested

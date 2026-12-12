@@ -28,6 +28,7 @@ import { dirname, join } from "node:path";
 
 import { startBackups } from "./backup.mjs";
 import { createAccounts, catalogPathAllowed, basicCredentials } from "./accounts.mjs";
+import { createFilter } from "./words.mjs";
 
 const PORT = Number(process.env.CLUB_PORT || 3002);
 // The login check Caddy asks before proxying anything. A port of its
@@ -74,6 +75,13 @@ const GIPHY_API_KEY = (process.env.GIPHY_API_KEY || "").trim();
 const GIPHY_API_BASE = (process.env.GIPHY_API_BASE || "https://api.giphy.com").replace(/\/+$/, "");
 const GIPHY_MEDIA_BASE = (process.env.GIPHY_MEDIA_BASE || "https://media.giphy.com").replace(/\/+$/, "");
 const GIPHY_RATING = process.env.GIPHY_RATING || "pg-13";
+
+// Words nobody can post here, on top of the short list in words.mjs.
+const refused = createFilter(process.env.BLOCKED_WORDS || "");
+// Whole sentences, unlike the other refusals: the app shows these as
+// they are, to someone whose comment is still in the box.
+const REFUSED = "That has a word this server doesn’t allow. Change it and send it again.";
+const REFUSED_NAME = "That name isn’t allowed on this server. Pick another.";
 
 // ------------------------------------------------------------- store
 
@@ -666,6 +674,7 @@ async function route(req, res, url) {
     const sourceRef = String(body.sourceRef ?? "").trim();
     if (!name) return fail(res, 400, "name is required");
     if (name.length > 60) return fail(res, 400, "that name is too long");
+    if (refused(name) || refused(body.displayName ?? "")) return fail(res, 400, REFUSED_NAME);
     // A group can start empty now, and get its first book by
     // suggestion. If one is given, the ref is what makes two people's
     // copies comparable, so it has to be a real one.
@@ -750,6 +759,7 @@ async function route(req, res, url) {
     if (tooManyMisses("join")) return fail(res, 429, "too many attempts, try later");
     if (!displayName) return fail(res, 400, "displayName is required");
     if (displayName.length > 40) return fail(res, 400, "displayName is too long");
+    if (refused(displayName)) return fail(res, 400, REFUSED_NAME);
 
     const found = findInvite(body.code);
     if (found.status === 404) missed("join");
@@ -870,6 +880,7 @@ async function route(req, res, url) {
     if (attached.error) return fail(res, 400, attached.error);
     if (!text && !attached.items.length) return fail(res, 400, "a comment needs something in it");
     if (text.length > 4000) return fail(res, 400, "that comment is too long");
+    if (refused(text)) return fail(res, 400, REFUSED);
 
     // Two kinds of place, and a thread needs one of them.
     //
@@ -954,6 +965,7 @@ async function route(req, res, url) {
     if (attached.error) return fail(res, 400, attached.error);
     if (!text && !attached.items.length) return fail(res, 400, "a reply needs something in it");
     if (text.length > 4000) return fail(res, 400, "that reply is too long");
+    if (refused(text)) return fail(res, 400, REFUSED);
 
     // Answering one comment in particular, not just the thread. It has
     // to be in this thread: a reply cannot reach across passages.
@@ -988,6 +1000,7 @@ async function route(req, res, url) {
     const text = String(body.body ?? "").trim();
     if (!text && !row.attachments) return fail(res, 400, "a comment needs something in it");
     if (text.length > 4000) return fail(res, 400, "that comment is too long");
+    if (refused(text)) return fail(res, 400, REFUSED);
 
     // `edited_at` is kept and handed back, so the app can say a comment
     // was changed. A conversation where someone's words can quietly
@@ -1050,6 +1063,7 @@ async function route(req, res, url) {
       const name = String(body.name).trim();
       if (!name) return fail(res, 400, "name is required");
       if (name.length > 60) return fail(res, 400, "that name is too long");
+      if (refused(name)) return fail(res, 400, REFUSED_NAME);
       db.prepare("UPDATE club SET name = ? WHERE id = ?").run(name, me.club_id);
     }
     const count = (v, max) => Math.min(Math.max(Math.trunc(Number(v)), 0), max);
@@ -1093,6 +1107,7 @@ async function route(req, res, url) {
       // A limit, so a name cannot be used to impersonate people one
       // afternoon at a time. Unchanged names cost nothing.
       if (name !== me.display_name) {
+        if (refused(name)) return fail(res, 400, REFUSED_NAME);
         const left = db.prepare("SELECT renames_left AS n FROM member WHERE id = ?").get(me.id).n;
         if (left < 1) return fail(res, 409, "no name changes left in this group");
         db.prepare("UPDATE member SET display_name = ?, renames_left = renames_left - 1 WHERE id = ?").run(name, me.id);
@@ -1380,6 +1395,8 @@ async function route(req, res, url) {
     if (!Number.isFinite(n) || n < 0.5 || n > 5) return fail(res, 400, "a review needs a rating from 0.5 to 5");
     const words = String(body.text ?? "").trim();
     if (words.length > 8000) return fail(res, 400, "that review is too long");
+    // Words kept to yourself are nobody else's to be spared.
+    if (body.shareWords !== false && refused(words)) return fail(res, 400, REFUSED);
     db.prepare(
       "UPDATE reader SET rating = ?, review = ?, share_words = ?, reviewed_at = ? WHERE book_id = ? AND member_id = ?"
     ).run(Math.round(n * 2) / 2, words || null, body.shareWords === false ? 0 : 1, now(), book.id, me.id);

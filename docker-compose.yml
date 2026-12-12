@@ -112,6 +112,9 @@ services:
       # on, so the phones in a group never contact Giphy themselves.
       # Blank turns GIFs off and the app hides the button.
       GIPHY_API_KEY: "${GIPHY_API_KEY:-}"
+      # Words nobody in a group here can post, added to the short list of
+      # slurs the club always refuses. Separated by commas.
+      BLOCKED_WORDS: "${BLOCKED_WORDS:-}"
       # What the pairing page tells the phone to connect to.
       BASE_URL: "${BASE_URL:-}"
       TZ: "${TZ:-UTC}"

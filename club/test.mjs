@@ -15,6 +15,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { mirrorMedia } from "./backup.mjs";
+import { createFilter } from "./words.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ADMIN = { user: "shelf", pass: "test-password-not-a-real-one" };
@@ -149,6 +150,7 @@ const main = async () => {
       BACKUP_KEEP: "3",
       MEDIA_MAX_MB: "1",
       GIPHY_API_KEY: "test-giphy-key",
+      BLOCKED_WORDS: "zorbix, snape dies",
       GIPHY_API_BASE: giphy.base,
       GIPHY_MEDIA_BASE: giphy.base,
     },
@@ -746,6 +748,46 @@ const main = async () => {
 
     const rmBook = await call(base, "DELETE", `/books/${auto.body.book.id}`, { token: host });
     check("the host can remove a book", rmBook.status === 200);
+
+    // --- words nobody can post ------------------------------------------
+    const refused = createFilter("zorbix, snape dies");
+    const slur = "xvxr".replace(/[a-z]/g, (c) => String.fromCharCode(((c.charCodeAt(0) - 84) % 26) + 97));
+    const caught = ["zorbix", "Zorbix!", "so many ZORBIXES? zorbixs", "z0rb1x", "zórbix", "z.o.r.b.i.x", "z o r b i x",
+      "zorbiiiiix", "Snape  DIES", "zor\u200bbix", `you ${slur}`, `${slur.toUpperCase()}s`];
+    const let_ = ["A chink in the armour", "Scunthorpe", "a Maine coon", "go-ok then", "Snape lives", "a k y", "", "100% 5 stars!!!",
+      "damn, that cliffhanger", "彼は死んだ", "zorbixian"];
+    check("a blocked word is caught however it is dressed up", caught.every(refused), caught.filter((t) => !refused(t)).length + " missed");
+    check("ordinary words are let through", !let_.some(refused), let_.filter(refused).join(" | "));
+    {
+      const anchor = { exact: "He said zorbix and left." };
+      const host = await call(base, "POST", "/clubs", { auth: basic, body: { name: "Words", sourceRef: "t:/words" } });
+      const token = host.body.token, club = host.body.club.id;
+      const bad = await call(base, "POST", `/clubs/${club}/threads`, { token, body: { anchor, body: "what a zorbix" } });
+      check("a comment with one is refused", bad.status === 400 && /doesn’t allow/.test(bad.body.error), JSON.stringify(bad.body));
+      const ok = await call(base, "POST", `/clubs/${club}/threads`, { token, body: { anchor, body: "what a line" } });
+      check("the book's own words are not checked", ok.status === 201, `got ${ok.status}`);
+      const reply = await call(base, "POST", `/threads/${ok.body.thread.id}/comments`, { token, body: { body: "zorbix" } });
+      check("so is a reply", reply.status === 400, `got ${reply.status}`);
+      const edited = await call(base, "PATCH", `/comments/${ok.body.thread.comments[0].id}`, { token, body: { body: "zorbix" } });
+      check("and an edit", edited.status === 400, `got ${edited.status}`);
+      const groupName = await call(base, "POST", "/clubs", { auth: basic, body: { name: "The Zorbix Club" } });
+      check("and a group's name", groupName.status === 400, `got ${groupName.status}`);
+      const renamedGroup = await call(base, "PATCH", `/clubs/${club}`, { token, body: { name: "Zorbix" } });
+      check("and a new name for it", renamedGroup.status === 400, `got ${renamedGroup.status}`);
+      const hostName = await call(base, "PATCH", `/clubs/${club}/membership`, { token, body: { displayName: "Zorbix" } });
+      check("and a member's", hostName.status === 400, `got ${hostName.status}`);
+      const invite = await call(base, "POST", `/clubs/${club}/invites`, { token, body: { uses: 1 } });
+      const joiner = await call(base, "POST", "/join", { body: { code: invite.body.code, displayName: "Zorbix" } });
+      check("and someone joining", joiner.status === 400, `got ${joiner.status}`);
+      const retry = await call(base, "POST", "/join", { body: { code: invite.body.code, displayName: "Robin" } });
+      check("who keeps the invite and can try again", retry.status === 201, `got ${retry.status}`);
+      const state = await call(base, "GET", `/clubs/${club}`, { token });
+      const book = state.body.books[0].id;
+      const review = await call(base, "PUT", `/books/${book}/review`, { token, body: { rating: 4, text: "zorbix" } });
+      check("and a review", review.status === 400, `got ${review.status}`);
+      const quietReview = await call(base, "PUT", `/books/${book}/review`, { token, body: { rating: 4, text: "zorbix", shareWords: false } });
+      check("unless its words are kept to yourself", quietReview.status === 200, `got ${quietReview.status}`);
+    }
 
     // --- Washi: colours, codes, replies, likes, media, GIFs, reviews ----
     {
