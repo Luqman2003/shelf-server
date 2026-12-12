@@ -24,6 +24,10 @@ import { randomBytes, scryptSync, timingSafeEqual, createHash } from "node:crypt
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 
+// Paths under /accounts. An admin removing an account called "me"
+// would remove their own.
+const RESERVED = new Set(["me", "requests"]);
+
 // Read off a screen and typed now and then, so no O/0 and no I/l/1.
 const PASSWORD_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
 
@@ -219,6 +223,7 @@ export function createAccounts(db, { adminUser, adminPassword }) {
       return { error: "a name is 1–32 lowercase letters, digits, dots, dashes or underscores" };
     }
     if (name === String(adminUser).toLowerCase()) return { error: "that name is the admin's" };
+    if (RESERVED.has(name)) return { error: "that name is taken", status: 409 };
     if (role !== "user" && role !== "admin") return { error: "role is user or admin" };
     if (db.prepare("SELECT 1 FROM account WHERE name = ?").get(name)) {
       return { error: "there is already an account with that name", status: 409 };
@@ -241,6 +246,9 @@ export function createAccounts(db, { adminUser, adminPassword }) {
 
   function remove(name) {
     const result = db.prepare("DELETE FROM account WHERE name = ?").run(name);
+    // The answered request would otherwise keep their name for the rest
+    // of its week, after they were told it is gone.
+    db.prepare("DELETE FROM access_request WHERE name = ? AND status != 'pending'").run(name);
     forget();
     return result.changes > 0;
   }
@@ -255,7 +263,7 @@ export function createAccounts(db, { adminUser, adminPassword }) {
     if (!NAME.test(name)) {
       return { error: "a name is 1–32 lowercase letters, digits, dots, dashes or underscores" };
     }
-    if (name === String(adminUser).toLowerCase()) return { error: "that name is taken", status: 409 };
+    if (name === String(adminUser).toLowerCase() || RESERVED.has(name)) return { error: "that name is taken", status: 409 };
     if (db.prepare("SELECT 1 FROM account WHERE name = ?").get(name)) {
       return { error: "that name is taken", status: 409 };
     }

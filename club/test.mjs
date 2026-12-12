@@ -1195,6 +1195,25 @@ const main = async () => {
     const stillMember = await call(base, "GET", `/clubs/${brotherClub.body.club?.id}`, { token: brotherClub.body.token });
     check("their group membership is separate and still works", stillMember.status === 200, `got ${stillMember.status}`);
 
+    // --- deleting your own login --------------------------------------
+    const leaver = await call(base, "POST", "/accounts", { auth: basic, body: { name: "leaver" } });
+    const leaverAuth = basicFor("leaver", leaver.body.password);
+    await call(base, "PUT", "/accounts/me/profile", { auth: leaverAuth, body: { profile } });
+    const anonDelete = await call(base, "DELETE", "/accounts/me");
+    check("deleting your login needs the login", anonDelete.status === 401, `got ${anonDelete.status}`);
+    const adminSelf = await call(base, "DELETE", "/accounts/me", { auth: basic });
+    check("the admin's own login is not deleted here", adminSelf.status === 400, `got ${adminSelf.status}`);
+    const selfDeleted = await call(base, "DELETE", "/accounts/me", { auth: leaverAuth });
+    check("you can delete your own login", selfDeleted.status === 200, `got ${selfDeleted.status}`);
+    const afterLeaving = await call(base, "GET", "/accounts/me", { auth: leaverAuth });
+    check("a deleted login is refused at once", afterLeaving.status === 401, `got ${afterLeaving.status}`);
+    const again = await call(base, "POST", "/accounts", { auth: basic, body: { name: "leaver" } });
+    const inherited = await call(base, "GET", "/accounts/me/profile", { auth: basicFor("leaver", again.body.password) });
+    check("the backup went with it", again.status === 201 && inherited.status === 404, `got ${inherited.status}`);
+    await call(base, "DELETE", "/accounts/leaver", { auth: basic });
+    const reserved = await call(base, "POST", "/accounts", { auth: basic, body: { name: "me" } });
+    check("nobody can be called \"me\"", reserved.status === 409, `got ${reserved.status}`);
+
     // --- asking for a login -------------------------------------------
     const cousinPassword = "cousin-made-this-up-on-her-phone";
     const asked = await call(base, "POST", "/access", { body: { name: "Cousin", password: cousinPassword } });

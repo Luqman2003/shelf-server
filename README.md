@@ -208,7 +208,10 @@ the admin adds everyone else from the app (Settings → the source →
 Accounts), which shows a QR code that signs the other phone in as
 themselves. Someone can also ask from their own phone (Add a source →
 Ask for one); the admin sees the request in Accounts and lets them in. Everyone shares the books on the server; each person's
-shelf and reading position stay on their own phone. Accounts other than
+shelf and reading position stay on their own phone. Anyone but the
+admin can delete their own login from the app (the source → Delete my
+login), which deletes their profile backup with it; the nightly copies
+in `data/backups` keep both until they age out. Accounts other than
 the admin can read and fetch books but cannot reach OPDShelf's admin
 pages or upload/delete API.
 

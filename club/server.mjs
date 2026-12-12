@@ -308,6 +308,11 @@ db.exec(`
   );
 `);
 
+function removeAccount(name) {
+  db.prepare("DELETE FROM profile WHERE account = ?").run(name);
+  return accounts.remove(name);
+}
+
 // -------------------------------------------------------------- bits
 
 const now = () => Date.now();
@@ -539,6 +544,16 @@ async function route(req, res, url) {
     return send(res, 200, me);
   }
 
+  // Yours to delete without asking the admin. Groups stay: nothing here
+  // knows which member rows are the same person, and the app says so.
+  if (path === "/accounts/me" && req.method === "DELETE") {
+    const account = signedIn(req);
+    if (!account) return challenge(res, req);
+    if (account.builtin) return fail(res, 400, "the admin login lives in the server's .env");
+    removeAccount(account.name);
+    return send(res, 200, { ok: true });
+  }
+
   // --- your profile backup --------------------------------------------
   //
   // Any signed-in account, for itself only: there is no way to name
@@ -631,8 +646,7 @@ async function route(req, res, url) {
     const nameMatch = path.match(/^\/accounts\/([a-z0-9._-]+)$/);
     if (nameMatch && req.method === "DELETE") {
       if (nameMatch[1] === ADMIN_USER) return fail(res, 400, "the admin account cannot be removed");
-      if (!accounts.remove(nameMatch[1])) return fail(res, 404, "no such account");
-      db.prepare("DELETE FROM profile WHERE account = ?").run(nameMatch[1]);
+      if (!removeAccount(nameMatch[1])) return fail(res, 404, "no such account");
       return send(res, 200, { ok: true });
     }
 
