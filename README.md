@@ -246,6 +246,12 @@ Security refuses plain HTTP to a public-looking hostname, and a
 MagicDNS name counts as one, so HTTPS is not optional once you leave
 the LAN.
 
+## A public demo
+
+[`demo/`](demo) is a second, separate server filled with public-domain
+books and a small reading group, for App Review or for showing someone
+what this is. It can run next to the real one.
+
 ## Running it without Docker
 
 The compose stack is the supported path. The club service is one file

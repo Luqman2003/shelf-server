@@ -1,0 +1,70 @@
+# A public demo server, for App Review and for anyone deciding whether
+# to set up their own.
+#
+#   ./demo.sh up
+#
+# The same catalog and club as the real stack, filled with public-domain
+# books, and with no way to fetch anything. It shares nothing with a
+# real server on the same machine: its own project name, network, data
+# folder and image names, so neither can serve the other's books or be
+# rebuilt by the other's installer.
+
+name: shelf-demo
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    # Loopback only. What faces the internet is whatever sits in front,
+    # which is also what makes it safe to believe that thing about who
+    # is calling (see the Caddyfile).
+    ports:
+      - "127.0.0.1:${DEMO_PORT:-3400}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - opdshelf
+      - club
+    restart: unless-stopped
+
+  opdshelf:
+    image: koalilla/opds-server:latest
+    volumes:
+      - ./data/books:/app/books
+    environment:
+      ADMIN_USERNAME: "host"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?run ./demo.sh up}"
+      BASE_URL: "${BASE_URL:?run ./demo.sh up}"
+      ALLOWED_EXTENSIONS: "epub,cbz"
+    restart: unless-stopped
+
+  club:
+    build: ../club
+    image: shelf-demo-club:latest
+    volumes:
+      - ./data/club:/data
+      - ../web:/web:ro
+    environment:
+      ADMIN_USERNAME: "host"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD}"
+      BASE_URL: "${BASE_URL}"
+      BACKUP_KEEP: "2"
+      # Strangers hold this login, so what they can fill is small.
+      MEDIA_MAX_MB: "10"
+      MEDIA_MAX_GROUP_MB: "200"
+    restart: unless-stopped
+
+  # Puts the books and the reading group there, and puts back whatever a
+  # visitor takes away.
+  keeper:
+    build: ./keeper
+    image: shelf-demo-keeper:latest
+    volumes:
+      - ./data/books:/books
+      - ./data/keeper:/state
+    environment:
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD}"
+      DEMO_PASSWORD: "${DEMO_PASSWORD:?run ./demo.sh up}"
+      BASE_URL: "${BASE_URL}"
+    depends_on:
+      - caddy
+    restart: unless-stopped

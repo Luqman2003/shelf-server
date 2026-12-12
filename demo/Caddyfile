@@ -1,0 +1,36 @@
+# The demo's front door: the real one without /discover and /manga.
+{
+	servers {
+		# Ten wrong passwords lock an address out for ten minutes. Behind
+		# Tailscale every visitor arrives from the same local address, so
+		# without this one bot guessing would lock out App Review. Safe
+		# because the port is only open to this machine.
+		trusted_proxies static private_ranges
+	}
+}
+
+(signed_in) {
+	forward_auth club:3005 {
+		uri /auth?scope={args[0]}
+		copy_headers X-Shelf-Upstream>Authorization
+	}
+}
+
+:80 {
+	handle_path /club/* {
+		reverse_proxy club:3002
+	}
+
+	handle /setup* {
+		reverse_proxy club:3002
+	}
+
+	handle /healthz {
+		reverse_proxy opdshelf:3000
+	}
+
+	handle {
+		import signed_in catalog
+		reverse_proxy opdshelf:3000
+	}
+}
