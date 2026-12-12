@@ -8,7 +8,7 @@
 //   node club/test.mjs
 
 import { spawn } from "node:child_process";
-import { createServer, request } from "node:http";
+import { Agent, createServer, request } from "node:http";
 import { mkdtemp, rm, readdir, mkdir, writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -53,30 +53,31 @@ async function call(base, method, path, { token, body, auth, headers: extra } = 
   return { status: res.status, body: json };
 }
 
-/// Sends a body on a connection of its own, answered with the status or
-/// "reset". For a body the server refuses part-way through: it answers
-/// and closes before the rest arrives, and a reset connection left in
-/// fetch's pool would fail the next test's request instead.
-function sendAlone(base, method, path, auth, text) {
-  return new Promise((resolve) => {
-    const url = new URL(base + path);
-    const req = request(
-      {
-        host: url.hostname,
-        port: url.port,
-        path: url.pathname,
-        method,
-        agent: false,
-        headers: { "content-type": "application/json", authorization: auth },
-      },
-      (res) => {
+/// Sends a body in two parts with a wait between, then a second request
+/// on the same connection, and answers with both statuses. A phone sends
+/// a large file this way, and fetch, which hands it all over at once,
+/// never shows what a server does with the half that comes later.
+async function sendSlowly(base, method, path, auth, bytes) {
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  const url = new URL(base + path);
+  const ask = (method, path, headers, parts) =>
+    new Promise((resolve) => {
+      const req = request({ host: url.hostname, port: url.port, path, method, agent, headers }, (res) => {
         res.resume();
-        resolve(res.statusCode);
-      }
-    );
-    req.on("error", () => resolve("reset"));
-    req.end(text);
-  });
+        res.on("end", () => resolve(res.statusCode));
+      });
+      req.on("error", (e) => resolve(e.code));
+      const [first, rest] = parts;
+      if (!rest) return req.end();
+      req.write(first);
+      setTimeout(() => req.end(rest), 60);
+    });
+  const cut = Math.floor(bytes.length * 0.7);
+  const first = await ask(method, url.pathname, { "content-type": "application/json", authorization: auth },
+    [bytes.subarray(0, cut), bytes.subarray(cut)]);
+  const next = await ask("GET", "/healthz", {}, []);
+  agent.destroy();
+  return { first, next };
 }
 
 /// Sends raw bytes, the way the app uploads a photo.
@@ -861,6 +862,9 @@ const main = async () => {
       check("a file that is not a photo or video is refused", notMedia.status === 415, `got ${notMedia.status}`);
       const tooBig = await upload(base, `/clubs/${cid}/media`, pTok, Buffer.concat([JPEG, Buffer.alloc(1100 * 1024)]));
       check("an upload over the limit is refused", tooBig.status === 413, `got ${tooBig.status}`);
+      const tooBigSlowly = await sendSlowly(base, "POST", `/clubs/${cid}/media`, `Bearer ${pTok}`,
+        Buffer.concat([JPEG, Buffer.alloc(1700 * 1024)]));
+      check("and says so to a phone still sending it", tooBigSlowly.first === 413 && tooBigSlowly.next === 200, JSON.stringify(tooBigSlowly));
       const longVideo = await upload(base, `/clubs/${cid}/media?duration=75`, pTok, MP4);
       check("a video over a minute is refused", longVideo.status === 413, `got ${longVideo.status}`);
       const photo = await upload(base, `/clubs/${cid}/media?width=1200&height=900`, pTok, JPEG, "image/png");
@@ -1152,9 +1156,10 @@ const main = async () => {
     check("a backup with a long Backlog is taken", big.status === 200, `got ${big.status}`);
     const bigBack = await call(base, "GET", "/accounts/me/profile", { auth: brother });
     check("the long Backlog comes back whole", bigBack.body.profile?.backlog?.length === 400, `got ${bigBack.body.profile?.backlog?.length}`);
-    const huge = await sendAlone(base, "PUT", "/accounts/me/profile", brother,
-      JSON.stringify({ profile: { name: "Bro", ratings: {}, pad: "x".repeat(5 * 1024 * 1024) } }));
-    check("a backup over 4 MB is refused", huge === 400 || huge === "reset", `got ${huge}`);
+    const huge = await sendSlowly(base, "PUT", "/accounts/me/profile", brother,
+      Buffer.from(JSON.stringify({ profile: { name: "Bro", ratings: {}, pad: "x".repeat(6 * 1024 * 1024) } })));
+    check("a backup over 4 MB is refused, and the phone is told", huge.first === 400, `got ${huge.first}`);
+    check("what is sent next on that connection still works", huge.next === 200, `got ${huge.next}`);
     const kept = await call(base, "GET", "/accounts/me/profile", { auth: brother });
     check("a refused backup leaves the last one", kept.body.profile?.backlog?.length === 400, `got ${kept.status}`);
     await call(base, "PUT", "/accounts/me/profile", { auth: brother, body: { profile } });

@@ -401,15 +401,9 @@ function send(res, status, body) {
 const fail = (res, status, error) => send(res, status, { error });
 
 async function readJSON(req, limit = 64 * 1024) {
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > limit) throw new Error("body too large");
-    chunks.push(chunk);
-  }
-  if (!chunks.length) return {};
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const bytes = await readBody(req, limit);
+  if (!bytes.length) return {};
+  return JSON.parse(bytes.toString("utf8"));
 }
 
 /// Who is signed in to this server, from a Basic header: the admin, or
@@ -1496,14 +1490,21 @@ async function route(req, res, url) {
 // ------------------------------------------------------------- media
 
 /// The raw request body, refusing anything over `limit` bytes.
+///
+/// One that is too big is still read to its end, and thrown away. Most
+/// clients only look for an answer once they have finished sending, so
+/// stopping early reaches a phone as a lost connection rather than as
+/// "too big", and the half-read connection then fails whatever is sent
+/// on it next. Node's own request timeout ends a body that never does.
 async function readBody(req, limit) {
   let size = 0;
-  const chunks = [];
+  let chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > limit) throw new Error("body too large");
-    chunks.push(chunk);
+    if (size > limit) chunks = [];
+    else chunks.push(chunk);
   }
+  if (size > limit) throw new Error("body too large");
   return Buffer.concat(chunks);
 }
 
@@ -1942,7 +1943,7 @@ function isAhead(anchor, reader) {
 function activityFor(me, since) {
   const floor = Math.max(Number(since) || 0, now() - ACTIVITY_DAYS * 86400_000);
   const club = db.prepare("SELECT show_suggester FROM club WHERE id = ?").get(me.club_id);
-  const joinedAt = db.prepare("SELECT joined_at FROM member WHERE id = ?").get(me.id).joined_at;
+  const { joined_at: joinedAt, rowid: joinedRow } = db.prepare("SELECT rowid, joined_at FROM member WHERE id = ?").get(me.id);
   const events = [];
 
   const anchorOf = (json) => {
@@ -2008,11 +2009,13 @@ function activityFor(me, since) {
   }
 
   // Only what happened since you joined: the people who were already
-  // here when you came are not news.
+  // here when you came are not news. Two can join in the same
+  // millisecond, and then only the row says who was first.
   for (const m of db.prepare(
     `SELECT id, display_name, color, joined_at FROM member
-     WHERE club_id = ? AND id != ? AND joined_at > ? AND joined_at >= ? ORDER BY joined_at DESC LIMIT ?`
-  ).all(me.club_id, me.id, floor, joinedAt, ACTIVITY_LIMIT)) {
+     WHERE club_id = ? AND joined_at > ? AND (joined_at > ? OR (joined_at = ? AND rowid > ?))
+     ORDER BY joined_at DESC LIMIT ?`
+  ).all(me.club_id, floor, joinedAt, joinedAt, joinedRow, ACTIVITY_LIMIT)) {
     events.push({
       id: `joined:${m.id}`,
       kind: "joined",
