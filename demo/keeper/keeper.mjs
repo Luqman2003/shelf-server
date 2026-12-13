@@ -131,12 +131,19 @@ async function makeGroup() {
 }
 
 async function keepGroup(state) {
+  // The group's covers carry the address they were made at, and would
+  // go on pointing there.
+  if (state.group && state.base !== BASE_URL) {
+    await call("DELETE", `/club/clubs/${state.group}`, { token: state.host });
+    log("the address changed, so the reading group and its invite code do too");
+    state = {};
+  }
   if (state.group) {
     const there = await call("GET", `/club/clubs/${state.group}`, { token: state.host });
     if (there.status !== 200 && there.status !== 401) throw new Error(`checking the group: ${there.status}`);
     if (there.status === 401) state = {};
   }
-  if (!state.group) state = await makeGroup();
+  if (!state.group) state = { ...(await makeGroup()), base: BASE_URL };
 
   const invite = state.invite && (await call("POST", "/club/join/preview", { body: { code: state.invite } }));
   if (invite && ![200, 404, 410].includes(invite.status)) throw new Error(`checking the invite: ${invite.status}`);

@@ -16,10 +16,10 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 value() { [ ! -f .env ] || sed -n "s/^$1=//p" .env | head -1; }
 letters() { head -c 512 /dev/urandom | LC_ALL=C tr -dc "$1" | cut -c1-"$2"; }
 
-# Not 443: that is where a real Shelf server on this machine usually is,
-# and turning Funnel on is per port, so it stays private.
-PUBLIC_PORT=8443
-
+# Funnel allows these and 443. Not 443: that is where a real Shelf server
+# on this machine usually is, and turning Funnel on is per port, so it
+# stays private.
+PUBLIC_PORTS="8443 10000"
 
 port() { local p; p=$(value DEMO_PORT); echo "${p:-3400}"; }
 
@@ -29,15 +29,38 @@ tailnet_name() {
     tr ',' '\n' | awk -F'"' '/"DNSName"/ {print $4; exit}' | sed 's/\.$//'
 }
 
+# Whose a public port is on this machine: free, ours or taken.
+holder() {
+  tailscale serve status 2>/dev/null | awk -v at=":$1\$" -v ours="127.0.0.1:$(port)\$" '
+    /^https?:\/\// { here = ($1 ~ at); if (here) found = "taken" }
+    /tcp:\/\//     { for (i = 1; i <= NF; i++) if ($i ~ /^tcp:/ && $i ~ at) found = "taken" }
+    here && /proxy/ && $NF ~ ours { found = "ours" }
+    END { print found ? found : "free" }'
+}
+
+# The port in the saved address, when that address is this machine's own.
+public_port() {
+  local rest; rest=$(value BASE_URL); rest=${rest#"https://$(tailnet_name):"}
+  case "$rest" in ''|*[!0-9]*) return 1 ;; esac
+  echo "$rest"
+}
+
 up() {
   command -v docker >/dev/null 2>&1 || die "Docker is not installed."
   docker info >/dev/null 2>&1 || die "Cannot talk to Docker. Is it running?"
 
-  local address="${1:-$(value BASE_URL)}"
+  local address="${1:-$(value BASE_URL)}" saved
+  if [ -z "${1:-}" ] && saved=$(public_port) && [ "$(holder "$saved")" = taken ]; then
+    echo "Port $saved belongs to something else on this machine, so the demo is moving."
+    address=""
+  fi
   if [ -z "$address" ]; then
-    local name; name=$(tailnet_name)
+    local name p; name=$(tailnet_name)
     [ -n "$name" ] || die "Say where it will be reached: ./demo.sh up https://demo.example.com"
-    address="https://${name}:${PUBLIC_PORT}"
+    for p in $PUBLIC_PORTS; do
+      [ "$(holder "$p")" = taken ] || { address="https://${name}:${p}"; break; }
+    done
+    [ -n "$address" ] || die "Something else has both ports Funnel could use ($PUBLIC_PORTS). See: tailscale serve status"
   fi
   address="${address%/}"
 
@@ -70,13 +93,19 @@ up() {
 
 public() {
   command -v tailscale >/dev/null 2>&1 || die "Tailscale is not installed."
-  if tailscale serve status 2>/dev/null | grep -q ":${PUBLIC_PORT}" &&
-     ! tailscale serve status | grep -A2 ":${PUBLIC_PORT}" | grep -q "127.0.0.1:$(port)"; then
-    die "Port ${PUBLIC_PORT} already serves something else. Not touching it."
+  local p; p=$(public_port) || die "Run ./demo.sh up first, without an address."
+  if [ "$(holder "$p")" = taken ]; then
+    die "Port $p belongs to something else on this machine. Run ./demo.sh up to move the demo to another."
   fi
   # The first time, Tailscale answers with a link where an admin of the
   # tailnet allows Funnel. Open it, then run this again.
-  tailscale funnel --bg --https="${PUBLIC_PORT}" "http://127.0.0.1:$(port)"
+  tailscale funnel --bg --https="$p" "http://127.0.0.1:$(port)"
+}
+
+private() {
+  local p; p=$(public_port) || die "It is not public through Tailscale."
+  [ "$(holder "$p")" = ours ] || { echo "It was not public."; return; }
+  tailscale funnel --https="$p" off
 }
 
 check() {
@@ -112,7 +141,7 @@ case "${1:-}" in
   public) public ;;
   check) check ;;
   notes) docker compose exec -T keeper cat /state/review-notes.txt || die "Not ready yet." ;;
-  private) tailscale funnel --https="${PUBLIC_PORT}" off ;;
+  private) private ;;
   down) docker compose down ;;
   reset)
     docker compose down

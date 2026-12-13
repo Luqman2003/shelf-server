@@ -23,9 +23,12 @@ cd demo
 
 - `up` starts it and fills it, which takes a few minutes the first time.
 - `public` opens it to the internet with Tailscale Funnel, free, at
-  `https://<machine>.<tailnet>.ts.net:8443`. The first time, Tailscale
-  may print a link where you allow Funnel. Open it, then run `public`
-  again. Only port 8443 is opened, so a real server on 443 stays private.
+  `https://<machine>.<tailnet>.ts.net:8443`, or `:10000` if something
+  else has 8443. The first time, Tailscale may print a link where you
+  allow Funnel. Open it, then run `public` again. Only that one port is
+  opened, so a real server on 443 stays private.
+- On Linux, Tailscale may answer "Access denied". Run
+  `sudo tailscale set --operator=$USER` once.
 - `check` tries it at its public address. Try it once on a phone with
   Tailscale and Wi-Fi off as well: that is how App Review will reach it.
 - `notes` prints the text for "App Review Information" in App Store
