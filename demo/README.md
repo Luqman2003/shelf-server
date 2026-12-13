@@ -47,6 +47,29 @@ server with Docker works. Put something that does HTTPS in front of
 
 An iPhone refuses an address that is not HTTPS.
 
+## What a break-in could reach
+
+Strangers can reach this, so it is set up as if somebody will break in:
+
+- Caddy, the catalog and the club handle what strangers send, and have no
+  way out: not to the internet, not to your other devices, not to the
+  machine they run on. `./demo.sh check` tests that they cannot.
+- Two containers can reach out. `door` passes connections to Caddy
+  without reading them. `keeper` downloads the books, and accepts nothing
+  from anyone.
+- Nothing runs as root, and only the club's database and the keeper's own
+  files can be written to.
+- Visitors' photos are held in memory, 256 MB at most over all groups,
+  and are gone after a restart. The database and the logs stop growing at
+  a set size, and each container has a memory limit.
+
+A hole in Docker or in Linux itself would still get past all this, so
+close it when you are done: `./demo.sh private`, then `./demo.sh down`.
+Funnel stays on after a restart until you do.
+
+If photos stop uploading, somebody has filled the space:
+`docker compose restart club` empties it.
+
 ## What looks after it
 
 The `keeper` checks every minute. If the login, the group or the invite

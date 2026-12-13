@@ -1,5 +1,7 @@
 # The demo's front door: the real one without /discover and /manga.
 {
+	# Nothing here reloads it, and it would be one more door.
+	admin off
 	servers {
 		# Ten wrong passwords lock an address out for ten minutes. Behind
 		# Tailscale every visitor arrives from the same local address, so
@@ -17,6 +19,13 @@
 }
 
 :80 {
+	# A little over the largest photo the club takes. The club reads an
+	# oversized body to its end, which is right for a phone and an
+	# invitation to a stranger.
+	request_body {
+		max_size 12MB
+	}
+
 	handle_path /club/* {
 		reverse_proxy club:3002
 	}

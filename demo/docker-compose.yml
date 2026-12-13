@@ -9,37 +9,93 @@
 # folder and image names, so neither can serve the other's books or be
 # rebuilt by the other's installer.
 
+# Strangers reach this, and it runs in somebody's house, so every
+# container is treated as if it might be broken into one day: it can
+# reach as little as possible, write as little as possible, and use up
+# only so much.
+
 name: shelf-demo
 
+x-locked-down: &locked-down
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 200
+  # Noisy visitors should not be able to fill the disk through the logs.
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
 services:
-  caddy:
-    image: caddy:2-alpine
+  door:
+    <<: *locked-down
+    image: node:22-alpine
+    command: ["node", "/door.mjs"]
     # Loopback only. What faces the internet is whatever sits in front,
     # which is also what makes it safe to believe that thing about who
     # is calling (see the Caddyfile).
     ports:
       - "127.0.0.1:${DEMO_PORT:-3400}:80"
+    networks: [front, inside]
+    user: "${DEMO_UID:?run ./demo.sh up}:${DEMO_GID:?run ./demo.sh up}"
+    mem_limit: 128m
+    volumes:
+      - ./door/door.mjs:/door.mjs:ro
+    depends_on:
+      - caddy
+
+  caddy:
+    <<: *locked-down
+    image: caddy:2-alpine
+    networks: [inside]
+    user: "${DEMO_UID:?run ./demo.sh up}:${DEMO_GID:?run ./demo.sh up}"
+    # The caddy program is marked as needing this one, and will not start
+    # without it even where any user may open port 80.
+    cap_add: [NET_BIND_SERVICE]
+    mem_limit: 256m
+    tmpfs:
+      - "/data:size=8m,uid=${DEMO_UID},gid=${DEMO_GID},mode=0700"
+      - "/config:size=8m,uid=${DEMO_UID},gid=${DEMO_GID},mode=0700"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     depends_on:
       - opdshelf
       - club
-    restart: unless-stopped
 
   opdshelf:
+    <<: *locked-down
     image: koalilla/opds-server:latest
+    networks: [inside]
+    user: "${DEMO_UID}:${DEMO_GID}"
+    mem_limit: 512m
+    # The books are read-only. The folder it keeps its own index in is
+    # made again from them at every start.
+    tmpfs:
+      - "/app/books/.opdshelf:size=64m,uid=${DEMO_UID},gid=${DEMO_GID},mode=0700"
     volumes:
-      - ./data/books:/app/books
+      - ./data/books:/app/books:ro
     environment:
       ADMIN_USERNAME: "host"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?run ./demo.sh up}"
       BASE_URL: "${BASE_URL:?run ./demo.sh up}"
       ALLOWED_EXTENSIONS: "epub,cbz"
-    restart: unless-stopped
 
   club:
+    <<: *locked-down
     build: ../club
     image: shelf-demo-club:latest
+    networks: [inside]
+    user: "${DEMO_UID}:${DEMO_GID}"
+    # Photos live in memory, so they count towards this.
+    mem_limit: 768m
+    # What visitors upload never touches the disk, has a hard limit over
+    # all groups together, and is gone after a restart.
+    tmpfs:
+      - "/media:size=256m,uid=${DEMO_UID},gid=${DEMO_GID},mode=0700"
+    # No file larger than this, in bytes: it is what stops club.db.
+    ulimits:
+      fsize: 209715200
     volumes:
       - ./data/club:/data
       - ../web:/web:ro
@@ -47,17 +103,23 @@ services:
       ADMIN_USERNAME: "host"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD}"
       BASE_URL: "${BASE_URL}"
-      BACKUP_KEEP: "2"
-      # Strangers hold this login, so what they can fill is small.
+      # Nothing here is worth keeping: the keeper can make it again.
+      BACKUP_INTERVAL_HOURS: "0"
+      MEDIA_DIR: "/media"
       MEDIA_MAX_MB: "10"
-      MEDIA_MAX_GROUP_MB: "200"
-    restart: unless-stopped
+      MEDIA_MAX_GROUP_MB: "100"
 
   # Puts the books and the reading group there, and puts back whatever a
   # visitor takes away.
   keeper:
+    <<: *locked-down
     build: ./keeper
     image: shelf-demo-keeper:latest
+    # The one container that can reach the internet, to download the
+    # books, and the one that nobody outside can send anything to.
+    networks: [outside, inside]
+    user: "${DEMO_UID}:${DEMO_GID}"
+    mem_limit: 512m
     volumes:
       - ./data/books:/books
       - ./data/keeper:/state
@@ -67,4 +129,15 @@ services:
       BASE_URL: "${BASE_URL}"
     depends_on:
       - caddy
-    restart: unless-stopped
+
+networks:
+  # No way out: not to the internet, and not to the rest of the house.
+  # Without an address of its own on it, the machine this runs on cannot
+  # be reached from here either.
+  inside:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+  # A published port does not work on that one.
+  front:
+  outside:

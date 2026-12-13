@@ -47,10 +47,12 @@ up() {
   # that looks like something else, and in groups of four.
   [ -n "$demo" ] || demo=$(letters 'a-hjkmnp-z2-9' 16 | sed 's/..../&-/g; s/-$//')
   [ -n "$admin" ] || admin=$(letters 'A-Za-z0-9' 32)
-  (umask 077; printf 'BASE_URL=%s\nDEMO_PORT=%s\nADMIN_PASSWORD=%s\nDEMO_PASSWORD=%s\n' \
-    "$address" "$listen" "$admin" "$demo" > .env)
+  (umask 077; printf 'BASE_URL=%s\nDEMO_PORT=%s\nADMIN_PASSWORD=%s\nDEMO_PASSWORD=%s\nDEMO_UID=%s\nDEMO_GID=%s\n' \
+    "$address" "$listen" "$admin" "$demo" "$(id -u)" "$(id -g)" > .env)
 
-  mkdir -p data/books data/club data/keeper
+  # .opdshelf has to be there already: the books are read-only to the
+  # catalog, so nothing inside can make the folder its index is mounted on.
+  mkdir -p data/books/.opdshelf data/club data/keeper
   docker compose up -d --build
 
   echo "Filling it with books and a reading group…"
@@ -92,6 +94,14 @@ check() {
   expect 200 "the reviewer's login works" -K <(login) "$base/"
   expect 403 "the reviewer is kept out of the admin pages" -K <(login) "$base/admin"
   expect 200 "groups answer" "$base/club/healthz"
+  local c
+  for c in opdshelf club caddy; do
+    if docker compose exec -T "$c" wget -q -T 4 -O /dev/null http://1.1.1.1/ 2>/dev/null; then
+      echo "FAIL  $c can reach the internet, and so your home network"; bad=1
+    else
+      echo "ok    $c cannot reach the internet or your home network"
+    fi
+  done
   case "$base" in https://*) ;; *) echo "note  not https, so an iPhone will refuse it" ;; esac
   [ "$bad" = 0 ] || die "Not ready."
   echo "Ready. The notes for App Review: ./demo.sh notes"
