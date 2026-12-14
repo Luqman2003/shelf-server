@@ -39,6 +39,7 @@ GET    /club/clubs/<id>/gifs?q=          member           -> GIFs, through this 
 PUT    /club/books/<bid>/review          reader           -> stars, and words if shared
 POST   /club/clubs/<id>/reports          member           -> tells the owner
 GET    /club/clubs/<id>/activity?since= member          -> replies, comments, joins, suggestions
+PUT    /club/clubs/<id>/push             member           -> notify this phone as things happen (DELETE stops)
 ```
 
 You can edit and delete your own words and nobody else's — an owner
@@ -63,8 +64,14 @@ Activity is what happened in a group that is about you: replies to your
 comments, comments in a book you are reading (only up to where you have
 read, so nothing is spoiled), people who joined and books suggested
 since you joined. The app asks each group for it and posts its own
-notifications. There is no push service in the middle, and no server
-learns what you mute. It covers the last 30 days, at most 100 events.
+notifications. It covers the last 30 days, at most 100 events.
+
+With `PUSH_RELAY` set, the server also sends each of those as it happens,
+to members whose phone asked. The phone hands over a key, and the server
+encrypts every notification with it before it leaves, so the
+[relay](../relay/README.md) that passes it to Apple can't read it. The
+server knows which kinds you want, because it does the sending. It isn't
+told whom you have blocked.
 
 It runs as its own service. The people connecting to a club are not the
 person who owns the box, so a mistake in club auth should not be able to

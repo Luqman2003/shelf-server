@@ -1,4 +1,4 @@
-# Runs the club's end-to-end suite on every pull request and every push
+# Runs the club's and the relay's end-to-end suites on every pull request and every push
 # to main. Same Node major as club/Dockerfile: node:sqlite needs 22.
 name: Server tests
 
@@ -19,3 +19,4 @@ jobs:
           node-version: 22
 
       - run: node club/test.mjs
+      - run: node relay/test.mjs

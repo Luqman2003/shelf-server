@@ -29,6 +29,7 @@ import { dirname, join } from "node:path";
 import { startBackups } from "./backup.mjs";
 import { createAccounts, catalogPathAllowed, basicCredentials } from "./accounts.mjs";
 import { createFilter } from "./words.mjs";
+import { createPush, pushFrom } from "./push.mjs";
 
 const PORT = Number(process.env.CLUB_PORT || 3002);
 // The login check Caddy asks before proxying anything. A port of its
@@ -75,6 +76,10 @@ const GIPHY_API_KEY = (process.env.GIPHY_API_KEY || "").trim();
 const GIPHY_API_BASE = (process.env.GIPHY_API_BASE || "https://api.giphy.com").replace(/\/+$/, "");
 const GIPHY_MEDIA_BASE = (process.env.GIPHY_MEDIA_BASE || "https://media.giphy.com").replace(/\/+$/, "");
 const GIPHY_RATING = process.env.GIPHY_RATING || "pg-13";
+
+// Where notifications go to be passed on to Apple: see push.mjs. Blank
+// turns them off, and the app goes back to asking now and then.
+const PUSH_RELAY = (process.env.PUSH_RELAY || "").trim().replace(/\/+$/, "");
 
 // Words nobody can post here, on top of the short list in words.mjs.
 const refused = createFilter(process.env.BLOCKED_WORDS || "");
@@ -315,6 +320,8 @@ db.exec(`
     updated_at  INTEGER NOT NULL
   );
 `);
+
+const push = createPush(db, { relay: PUSH_RELAY, activityFor });
 
 function removeAccount(name) {
   db.prepare("DELETE FROM profile WHERE account = ?").run(name);
@@ -766,10 +773,13 @@ async function route(req, res, url) {
     if (!club) return fail(res, 404, "club is gone");
 
     const token = secret();
+    const memberID = id();
+    const at = now();
     db.prepare(
       "INSERT INTO member (id, club_id, display_name, token_hash, role, joined_at, color) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).run(id(), club.id, displayName, hash(token), "member", now(), colorFrom(body.color) ?? null);
+    ).run(memberID, club.id, displayName, hash(token), "member", at, colorFrom(body.color) ?? null);
     db.prepare("UPDATE invite SET uses_left = uses_left - 1 WHERE code_hash = ?").run(row.code_hash);
+    push.tell(club.id, memberID, at);
 
     // sourceRef comes back on join because it is the first thing the
     // app needs: it checks the member's own library for that ref and,
@@ -923,6 +933,7 @@ async function route(req, res, url) {
       "INSERT INTO comment (id, thread_id, member_id, body, created_at, attachments) VALUES (?, ?, ?, ?, ?, ?)"
     ).run(commentID, threadID, me.id, text, now_, attached.items.length ? JSON.stringify(attached.items) : null);
     claimMedia(attached.mediaIDs, commentID);
+    push.tell(me.club_id, commentID, now_);
 
     return send(res, 201, { thread: threadFor(threadID, me) });
   }
@@ -971,10 +982,12 @@ async function route(req, res, url) {
     }
 
     const commentID = id();
+    const at = now();
     db.prepare(
       "INSERT INTO comment (id, thread_id, member_id, body, created_at, reply_to, attachments) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).run(commentID, thread.id, me.id, text, now(), replyTo, attached.items.length ? JSON.stringify(attached.items) : null);
+    ).run(commentID, thread.id, me.id, text, at, replyTo, attached.items.length ? JSON.stringify(attached.items) : null);
     claimMedia(attached.mediaIDs, commentID);
+    push.tell(me.club_id, commentID, at);
 
     return send(res, 201, { thread: threadFor(thread.id, me) });
   }
@@ -1464,16 +1477,36 @@ async function route(req, res, url) {
   // --- activity ----------------------------------------------------
   //
   // What happened in the group that is about you, for the app's
-  // Activity screen and the notifications it posts itself. There is no
-  // push here: each group lives on its own server, so the app asks
+  // Activity screen and the notifications it posts itself. The app asks
   // every group it is in when it opens, and now and then behind the
-  // scenes, and decides on the phone what is worth a notification.
+  // scenes, whether or not this server can also push (see below).
   const activityMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/activity$/);
   if (req.method === "GET" && activityMatch) {
     const me = member(req);
     if (!me || me.club_id !== activityMatch[1]) return fail(res, 401, "member token required");
     const since = Number(url.searchParams.get("since")) || 0;
     return send(res, 200, { events: activityFor(me, since) });
+  }
+
+  // --- notifications -------------------------------------------------
+  //
+  // Where to reach this member's phone, the key to seal what it is
+  // told, and which kinds it wants. The kinds are here because a phone
+  // cannot turn a notification away once it is sent. Whom they have
+  // blocked is not: the phone deals with that and nobody here is told.
+  const pushMatch = path.match(/^\/clubs\/([A-Za-z0-9_-]+)\/push$/);
+  if (pushMatch && (req.method === "PUT" || req.method === "DELETE")) {
+    const me = member(req);
+    if (!me || me.club_id !== pushMatch[1]) return fail(res, 401, "member token required");
+    if (req.method === "DELETE") {
+      push.clear(me.id);
+      return send(res, 200, { push: false });
+    }
+    if (!push.on) return fail(res, 404, "this server does not send notifications");
+    const wanted = pushFrom(await readJSON(req));
+    if (wanted.error) return fail(res, 400, wanted.error);
+    push.set(me.id, wanted);
+    return send(res, 200, { push: true });
   }
 
   // --- the club's roster -------------------------------------------
@@ -1744,6 +1777,7 @@ function addBook(clubID, memberID, { sourceRef, title, author, coverURL }) {
     "INSERT OR IGNORE INTO reader (book_id, member_id, joined_at) SELECT ?, id, ? FROM member WHERE club_id = ? AND auto_join = 1"
   ).run(bookID, at, clubID);
   settleExpiry(bookID);
+  push.tell(clubID, bookID, at);
   return bookID;
 }
 
@@ -1899,6 +1933,8 @@ function groupFor(me) {
       invitePreview: true,
       // GET /clubs/:id/activity: replies, comments, joins and proposals.
       activity: true,
+      // PUT /clubs/:id/push: notifications as things happen.
+      push: push.on,
       maxUploadMB: Math.round(MEDIA_MAX_BYTES / 1048576),
       maxVideoSeconds: MEDIA_MAX_VIDEO_SECONDS,
     },
@@ -1938,8 +1974,8 @@ function isAhead(anchor, reader) {
 /// - `joined`: someone joined after they did.
 /// - `proposed`: someone suggested a book after they joined.
 ///
-/// Their own doings are never in it. Whether any of it becomes a
-/// notification is the phone's decision, not this server's.
+/// Their own doings are never in it. push.mjs asks this too, so that a
+/// notification never says more than the Activity screen would.
 function activityFor(me, since) {
   const floor = Math.max(Number(since) || 0, now() - ACTIVITY_DAYS * 86400_000);
   const club = db.prepare("SELECT show_suggester FROM club WHERE id = ?").get(me.club_id);
@@ -2175,6 +2211,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  db: ${DB_PATH}`);
   console.log(`  admin credential: ${ADMIN_PASSWORD ? "set" : "MISSING — nobody can sign in or manage accounts"}`);
   console.log(`  media: ${MEDIA_DIR}; GIFs: ${GIPHY_API_KEY ? "on" : "off (no GIPHY_API_KEY)"}`);
+  console.log(`  instant notifications: ${push.on ? `through ${PUSH_RELAY}` : "off (no PUSH_RELAY)"}`);
 
   // After the listen, so a slow first snapshot cannot delay the port
   // coming up and fail the health check.

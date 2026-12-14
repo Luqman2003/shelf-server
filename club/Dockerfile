@@ -9,7 +9,7 @@ FROM node:22-alpine
 RUN apk add --no-cache tzdata
 
 WORKDIR /app
-COPY server.mjs backup.mjs accounts.mjs words.mjs ./
+COPY server.mjs backup.mjs accounts.mjs words.mjs push.mjs ./
 
 ENV CLUB_HOST=0.0.0.0 \
     CLUB_PORT=3002 \
