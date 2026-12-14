@@ -45,6 +45,31 @@ sudo tailscale serve --bg --https=443 http://127.0.0.1:3000
 4. It prints an `https://` address. Put that in `.env` as `BASE_URL`, then
    run `docker compose up -d`. Use the same address in the app.
 
+## Let friends in without Tailscale
+
+The steps above reach only phones on your own Tailscale account. To let
+anyone with a login connect, share the same address with the whole
+internet, using Tailscale Funnel:
+
+```bash
+sudo tailscale funnel --bg --https=443 http://127.0.0.1:3000
+```
+
+The first time, Tailscale may print a link where you allow Funnel. The
+address stays the same. Strangers can find it, but they can't see your
+books or groups without a login or an invite code. Keep the server up to
+date, and only let in people you know.
+
+Friends open Discover, Connect a source, then "No login? Ask for one", and
+type your address with the `https://`. You let them in under Accounts.
+
+To make it private again:
+
+```bash
+sudo tailscale funnel --https=443 off
+sudo tailscale serve --bg --https=443 http://127.0.0.1:3000
+```
+
 ## Add people
 
 In the app, go to Settings, Sources, your server, Accounts. Adding someone
