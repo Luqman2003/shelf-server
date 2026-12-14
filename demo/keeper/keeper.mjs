@@ -183,8 +183,9 @@ READ TOGETHER
   6. Open Alice from the group and go to Chapter I. The marked words have
      comments: tap them to read and answer. Select any other words to
      comment on them.
-  7. Press and hold a comment to report it. To mute or report a person,
-     tap the people button at the top of the group, then … by the name.
+  7. Press and hold a comment to report it or block its writer. To unblock
+     them, or to block or report someone else, tap the people button at the
+     top of the group, then … by the name.
 
 DELETE AN ACCOUNT
   8. A login belongs to the server, not to us. Settings > Sources > Edit

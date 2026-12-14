@@ -2095,7 +2095,7 @@ function threadFor(threadID, me) {
       new: since !== null && c.member_id !== me.id && c.created_at > since,
       // A member who has left keeps their words and loses their name.
       author: c.display_name ?? "Someone who left",
-      // Who, within this group only: what the app mutes by. Null once
+      // Who, within this group only: what the app blocks by. Null once
       // they have left.
       authorId: c.display_name === null || c.display_name === undefined ? null : c.member_id,
       color: c.color ?? null,

@@ -3,7 +3,7 @@
 // The App Store asks an app where people write to each other for a way
 // to keep objectionable words from being posted. This is that, and only
 // the worst of it: friends swearing about a cliffhanger is not what it
-// is for, and anything short of this is for reporting or muting.
+// is for, and anything short of this is for reporting or blocking.
 //
 // So a word is listed only if it is hardly ever anything else. A chink
 // in the armour, a Maine coon and a British fag are all in novels, and a

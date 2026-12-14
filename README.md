@@ -28,14 +28,6 @@ iPhone's Camera. Or type them in: Discover, then Connect a source.
 
 Put EPUB files in `data/books`. They show up in the app by themselves.
 
-You can also install an add-on that finds books for you. Each one has its
-own setup steps, and a web page on your server:
-
-| For | Add-on | Page |
-| --- | --- | --- |
-| light novels | [shelf-novels](https://github.com/Luqman2003/shelf-novels) | `/discover/` |
-| manga | [shelf-manga](https://github.com/Luqman2003/shelf-manga) | `/manga/` |
-
 ## Read away from home
 
 An iPhone only connects to an address outside your home if it is HTTPS.
