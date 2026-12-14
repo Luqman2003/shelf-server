@@ -17,12 +17,14 @@ and passes on what servers send.
   isn't stored: the relay seals it into a *handle* and gives that to the
   phone, which gives it to the group's server. Each group gets a different
   one, so servers can't compare them.
-- **The address of the server asking,** and when, like any service on the
-  internet. It writes neither down. The only thing it logs is Apple's
+- **The internet address of whoever asks,** a group's server or a phone
+  fetching a handle, and when, like any service on the internet. It writes
+  neither down. The only thing it logs is Apple's
   reason for refusing something, which names nobody.
 
-A handle ends after 90 days. The app renews it before that, and tells the
-server to forget it when you turn notifications off.
+A handle ends after 90 days. The app gets new ones about once a day while
+you use it, and tells the server to forget yours when you turn notifications
+off.
 
 ## Routes
 
@@ -35,12 +37,53 @@ POST /push      {handle, box, sealed}    -> 200 sent
 GET  /healthz
 ```
 
-## Running it
+## Running it at home
 
-You need an APNs key from the developer account that signs the app:
-**Certificates, Identifiers & Profiles → Keys → +**, with **Apple Push
-Notifications service** ticked. The `.p8` file can be downloaded once.
-Keep it out of git.
+On a machine that is always on, with Docker and Tailscale. It can be the
+one your Shelf server or the demo is on: it touches neither.
+
+1. In the developer account that signs the app, go to **Certificates,
+   Identifiers & Profiles → Keys → +** and tick **Apple Push Notifications
+   service**. If it asks, choose both sandbox and production. Download the
+   key. **Apple lets you download it once**, so keep a copy somewhere safe,
+   and never put it in git.
+2. Put the file in this folder, with the name it came with
+   (`AuthKey_….p8`).
+3. Start it. The first time, it asks for your Team ID and the app's bundle
+   IDs.
+
+   ```bash
+   ./relay.sh up
+   ```
+4. Open it to the internet, which is free with Tailscale Funnel. Only the
+   relay's own port opens.
+
+   ```bash
+   ./relay.sh public
+   ```
+5. Check it. This also asks Apple whether it accepts the key, and then
+   prints the two settings to copy.
+
+   ```bash
+   ./relay.sh check
+   ```
+
+**Keep the address.** It is built into the app, so if it changes, anyone
+who hasn't updated stops getting instant notifications. Renaming the
+machine or the tailnet changes it. A domain of your own doesn't have that
+problem.
+
+**Keep `.env` too.** It holds the secret that seals the handles. If it is
+lost, phones get new handles within a day of next opening the app.
+
+**When it is off,** no group gets instant notifications, on any server. The
+app still asks each group for news now and then, so people hear later
+rather than never.
+
+## Running it anywhere else
+
+It is one container with no storage. Give it these settings, and put
+something with HTTPS in front.
 
 | Setting | What it is |
 | --- | --- |
@@ -48,21 +91,11 @@ Keep it out of git.
 | `APNS_KEY_ID` | The key's ID, ten characters |
 | `APNS_TEAM_ID` | The developer account's Team ID |
 | `APNS_TOPICS` | The bundle IDs it may send to, separated by commas |
-| `RELAY_SECRET` | Seals the handles. `openssl rand -base64 32`. **Changing it ends every handle**, until each phone next opens the app |
+| `RELAY_SECRET` | Seals the handles. `openssl rand -base64 32` |
 | `TRUST_PROXY` | `true` behind a proxy that sets `X-Forwarded-For`, so that callers are counted apart |
 | `PORT` | 3010 unless set |
 
-```bash
-docker build -t shelf-relay relay
-docker run -d --restart unless-stopped -p 127.0.0.1:3010:3010 \
-  -v /path/to/key.p8:/key.p8:ro -e APNS_KEY_FILE=/key.p8 \
-  --env-file relay.env shelf-relay
-```
-
-Phones and servers must reach it over HTTPS, so put something in front.
-Then set `PUSH_RELAY` to its address in a server's `.env`, and
-`SHELF_PUSH_RELAY` in the app's `Signing.xcconfig` to the same, without
-the `https://`.
+## Tests
 
 ```bash
 node relay/test.mjs

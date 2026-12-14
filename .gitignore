@@ -4,6 +4,9 @@ data/
 # Your generated password and address.
 .env
 
+# The app's key with Apple, which the relay uses.
+*.p8
+
 *.epub
 .DS_Store
 
