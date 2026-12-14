@@ -178,6 +178,8 @@ READ TOGETHER
   5. Groups > Join with a code
      Host's server:  ${BASE_URL.replace(/^https?:\/\//, "")}
      Invite code:    ${invite}
+     Tick "I understand what the host can see", then on the next step
+     "I agree to the posting rules".
   6. Open Alice from the group and go to Chapter I. The marked words have
      comments: tap them to read and answer. Select any other words to
      comment on them.
