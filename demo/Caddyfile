@@ -19,6 +19,10 @@
 }
 
 :80 {
+	# As in the real Caddyfile: feeds shrink about 30 times, and images,
+	# CBZ and EPUB are left alone.
+	encode zstd gzip
+
 	# A little over the largest photo the club takes. The club reads an
 	# oversized body to its end, which is right for a phone and an
 	# invitation to a stranger.
