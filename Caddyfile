@@ -39,6 +39,14 @@
 }
 
 :80 {
+	# Feeds are XML in which every chapter repeats its series' summary,
+	# so a page of 50 is up to 240 KB and gzips about 30 times smaller.
+	# A friend's phone fetches every page through Funnel's relay, where
+	# those bytes were most of a 15-second wait. Caddy's default types
+	# leave out images, CBZ and EPUB, which are compressed already, so
+	# page streaming and the Range reads of a book's stamp are untouched.
+	encode zstd gzip
+
 	# Each add-on has a web page at its own address, and the page's links
 	# are relative to it, so they need the slash.
 	redir /discover /discover/
