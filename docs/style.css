@@ -9,3 +9,5 @@ li { margin-bottom: 0.4rem; }
 a { color: var(--accent); }
 .muted { color: var(--muted); }
 footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--rule); color: var(--muted); font-size: 0.9375rem; }
+code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; }
+pre { margin: 0 0 1rem; padding: 0.875rem 1rem; overflow-x: auto; border: 1px solid var(--rule); border-radius: 8px; line-height: 1.45; }
