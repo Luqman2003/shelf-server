@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Read your own books in Shelf</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<h1>Read your own books in Shelf</h1>
+<p>Shelf starts with Project Gutenberg’s free classics. To read anything else, such as books you bought or newer titles, Shelf reads from a server: a computer at home that holds your books and hands them to your iPhone.</p>
+
+<h2>The quickest way: one EPUB</h2>
+<p>If you have an EPUB file on your iPhone, you don’t need a server. In Shelf, open Discover and tap the upload button at the top, then pick the file.</p>
+
+<h2>Already have a book server?</h2>
+<p>Shelf works with any server that speaks OPDS, including Calibre-Web, Calibre’s content server, Kavita and Komga. In Shelf, open Discover, tap the server button at the top, then type the server’s address and your login.</p>
+
+<h2>Set up Shelf Server</h2>
+<p>Shelf Server is free and made for Shelf. It holds your books, signs in the people you invite, and runs your reading groups. You need:</p>
+<ul>
+<li>a computer that stays on, such as an old laptop, a Mac mini or a home server</li>
+<li><a href="https://docs.docker.com/get-docker/">Docker</a> installed on it</li>
+<li>about ten minutes</li>
+</ul>
+<p>On that computer, open a terminal and run:</p>
+<pre><code>git clone https://github.com/Luqman2003/shelf-server
+cd shelf-server
+./install.sh</code></pre>
+<p>When it finishes, it prints a link to a page with a QR code. Open the page and scan the code with your iPhone’s Camera. Shelf opens and signs in by itself.</p>
+
+<h2>Add books</h2>
+<p>Put EPUB files in the <code>data/books</code> folder inside <code>shelf-server</code>. They show up in Shelf’s Discover tab on their own. Folders become folders in the app.</p>
+
+<h2>Read away from home</h2>
+<p>At first your iPhone reaches the server only on your home Wi‑Fi. To read anywhere, use <a href="https://tailscale.com">Tailscale</a>, which is free: install it on the server and on your iPhone, signed in to the same account, then follow <a href="https://github.com/Luqman2003/shelf-server#read-away-from-home">Read away from home</a> in the setup notes.</p>
+
+<h2>Invite friends</h2>
+<p>In Shelf, open Settings, Sources, your server, then Accounts. Adding someone shows a QR code that signs their phone in. Friends who are far away can ask to join instead; see <a href="https://github.com/Luqman2003/shelf-server#let-friends-in-without-tailscale">Let friends in without Tailscale</a>.</p>
+
+<h2>Stuck?</h2>
+<p>The <a href="https://github.com/Luqman2003/shelf-server#readme">full setup notes</a> cover settings, updates and backups. Or write to <a href="mailto:luqmanshibly05@gmail.com">luqmanshibly05@gmail.com</a>, or use Settings, Help &amp; Feedback in the app.</p>
+
+<footer><a href="./">Help with Shelf</a> · <a href="privacy">Privacy policy</a></footer>
+</body>
+</html>
