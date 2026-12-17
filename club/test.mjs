@@ -10,6 +10,7 @@
 import { spawn } from "node:child_process";
 import { Agent, createServer, request } from "node:http";
 import { mkdtemp, rm, readdir, mkdir, writeFile, unlink } from "node:fs/promises";
+import { createDecipheriv, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,6 +95,33 @@ async function upload(base, path, token, bytes, type = "application/octet-stream
   return { status: res.status, body: json };
 }
 
+/// A stand-in for the push relay. Keeps what it was handed, and
+/// answers `410` to the handle "ended", as the real one does when a
+/// phone has gone.
+async function fakeRelay() {
+  const got = [];
+  const server = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    const body = JSON.parse(text);
+    got.push({ path: req.url, ...body });
+    res.writeHead(body.handle === "ended" ? 410 : 200);
+    res.end("{}");
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { server, got, base: `http://127.0.0.1:${server.address().port}` };
+}
+
+/// Opens what the relay was handed, as the phone would. Throws if it
+/// was sealed for another box.
+function unseal({ sealed, box }, key) {
+  const raw = Buffer.from(sealed, "base64url");
+  const d = createDecipheriv("aes-256-gcm", Buffer.from(key, "base64url"), raw.subarray(0, 12));
+  d.setAAD(Buffer.from(box));
+  d.setAuthTag(raw.subarray(-16));
+  return JSON.parse(Buffer.concat([d.update(raw.subarray(12, -16)), d.final()]).toString());
+}
+
 /// A stand-in for Giphy, so the tests never call the real one. It
 /// insists on the key, and records what it was asked.
 function fakeGiphy() {
@@ -132,6 +160,7 @@ const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom")
 
 const main = async () => {
   const giphy = await fakeGiphy();
+  const relay = await fakeRelay();
   const dir = await mkdtemp(join(tmpdir(), "shelf-club-"));
   const port = 3100 + Math.floor(Math.random() * 500);
   const base = `http://127.0.0.1:${port}`;
@@ -154,6 +183,7 @@ const main = async () => {
       BLOCKED_WORDS: "zorbix, snape dies",
       GIPHY_API_BASE: giphy.base,
       GIPHY_MEDIA_BASE: giphy.base,
+      PUSH_RELAY: relay.base,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1093,6 +1123,91 @@ const main = async () => {
       check("a finished series lets every comment in", (await texts()).includes("Chapter nine opens big"));
     }
 
+    // --- notifications ---------------------------------------------
+    {
+      const made = await call(base, "POST", "/clubs", { auth: basic, body: { name: "Push", displayName: "Host" } });
+      const pid = made.body.club.id;
+      const host = made.body.token;
+      const inv = await call(base, "POST", `/clubs/${pid}/invites`, { token: host, body: { uses: 9 } });
+      const joinAs = async (displayName) =>
+        (await call(base, "POST", "/join", { body: { code: inv.body.code, displayName } })).body.token;
+      const all = ["reply", "comment", "joined", "proposed"];
+      const phone = (n, kinds = all) => ({ handle: `handle-${n}`, key: randomBytes(32).toString("base64url"), box: `box-for-${n}`, kinds });
+      const wait = () => new Promise((r) => setTimeout(r, 120));
+      const fresh = async () => { await wait(); return relay.got.splice(0); };
+
+      const ana = await joinAs("Ana");
+      const set = (token, body) => call(base, "PUT", `/clubs/${pid}/push`, { token, body });
+      const hostPhone = phone("host");
+      const anaPhone = phone("ana");
+      check("a phone can ask to be told", (await set(host, hostPhone)).status === 200);
+      await set(ana, anaPhone);
+      check("the group says it can push",
+        (await call(base, "GET", `/clubs/${pid}`, { token: ana })).body.features?.push === true);
+      check("a bad key is refused", (await set(ana, { ...anaPhone, key: "c2hvcnQ" })).status === 400);
+      check("only a member can ask", (await set("nobody", anaPhone)).status === 401);
+      await fresh();
+
+      const book = (await call(base, "POST", `/clubs/${pid}/books`, {
+        token: host, body: { sourceRef: "epub:push", title: "Push Book" },
+      })).body.book.id;
+      let got = await fresh();
+      check("a suggestion goes to everyone but whoever made it", got.length === 1 && got[0].handle === "handle-ana", JSON.stringify(got));
+      check("the relay is handed nothing it can read",
+        !JSON.stringify(got).includes("Push Book") && Object.keys(got[0]).sort().join() === "box,handle,path,sealed", JSON.stringify(got));
+      const opened = unseal(got[0], anaPhone.key);
+      check("the phone can read it", opened.kind === "proposed" && opened.book === "Push Book" && opened.name === "Host", JSON.stringify(opened));
+      let passedOff = false;
+      try {
+        unseal({ ...got[0], box: "another-box" }, anaPhone.key);
+        passedOff = true;
+      } catch {}
+      check("it cannot be passed off as another group's", !passedOff);
+
+      await call(base, "POST", `/books/${book}/readers`, { token: ana });
+      await call(base, "PUT", `/books/${book}/progress`, { token: ana, body: { progress: 0.5 } });
+      await fresh();
+      const say = (token, body, progression) => call(base, "POST", `/clubs/${pid}/threads`, {
+        token, body: { bookId: book, body, anchor: { exact: body, progression } },
+      });
+      await say(host, "The ending!", 0.9);
+      check("a spoiler is not pushed", (await fresh()).length === 0);
+      const thread = (await say(host, "Early on", 0.1)).body.thread;
+      got = await fresh();
+      check("a comment where you have read is", got.length === 1 && unseal(got[0], anaPhone.key).text === "Early on", JSON.stringify(got));
+
+      await call(base, "POST", `/threads/${thread.id}/comments`, { token: ana, body: { body: "I agree", replyTo: thread.comments[0].id } });
+      got = await fresh();
+      const reply = got.length === 1 && unseal(got[0], hostPhone.key);
+      check("a reply is pushed as a reply, once", reply && reply.kind === "reply" && reply.text === "I agree", JSON.stringify(got));
+
+      const long = "\u{1F4DA}".repeat(400);
+      await call(base, "POST", `/threads/${thread.id}/comments`, { token: ana, body: { body: long, replyTo: thread.comments[0].id } });
+      got = await fresh();
+      check("a long one still fits what the relay takes", got.length === 1 && got[0].sealed.length <= 3500, `${got[0]?.sealed.length}`);
+
+      await set(host, { ...hostPhone, kinds: ["joined"] });
+      await call(base, "POST", `/threads/${thread.id}/comments`, { token: ana, body: { body: "Quiet", replyTo: thread.comments[0].id } });
+      check("a kind you turned off is not pushed", (await fresh()).length === 0);
+      const ben = await joinAs("Ben");
+      got = await fresh();
+      check("a join reaches whoever wants joins", got.length === 2 && got.some((g) => g.handle === "handle-host"), JSON.stringify(got));
+
+      await set(ben, { ...phone("ben"), handle: "ended" });
+      await say(host, "Again", 0.05);
+      await call(base, "POST", `/books/${book}/readers`, { token: ben });
+      await call(base, "PUT", `/books/${book}/progress`, { token: ben, body: { progress: 1 } });
+      await fresh();
+      await say(host, "One", 0.06);
+      check("a phone that has gone is tried", (await fresh()).some((g) => g.handle === "ended"));
+      await say(host, "Two", 0.07);
+      check("and then left alone", !(await fresh()).some((g) => g.handle === "ended"));
+
+      check("a phone can ask to stop", (await call(base, "DELETE", `/clubs/${pid}/push`, { token: ana })).status === 200);
+      await say(host, "Three", 0.08);
+      check("and is not told again", (await fresh()).length === 0);
+    }
+
     // --- rate limiting ---------------------------------------------
     let limited = false;
     for (let i = 0; i < 15; i++) {
@@ -1397,6 +1512,7 @@ const main = async () => {
           ADMIN_PASSWORD: ADMIN.pass,
           BACKUP_INTERVAL_HOURS: "0",
           GIPHY_API_KEY: "",
+          PUSH_RELAY: "",
         },
         stdio: "ignore",
       });
@@ -1410,6 +1526,9 @@ const main = async () => {
         const og = await call(offBase, "POST", "/clubs", { auth: basic, body: { name: "No GIFs" } });
         const ogView = await call(offBase, "GET", `/clubs/${og.body.club.id}`, { token: og.body.token });
         check("without a key the group says there are no GIFs", ogView.body.features?.gifs === false, JSON.stringify(ogView.body.features));
+        check("without a relay the group says there are no pushes", ogView.body.features?.push === false);
+        const ogPush = await call(offBase, "PUT", `/clubs/${og.body.club.id}/push`, { token: og.body.token, body: {} });
+        check("and takes no phone to push to", ogPush.status === 404, `got ${ogPush.status}`);
         const ogSearch = await call(offBase, "GET", `/clubs/${og.body.club.id}/gifs?q=hi`, { token: og.body.token });
         check("without a key GIF search is off", ogSearch.status === 404, `got ${ogSearch.status}`);
 
@@ -1439,6 +1558,7 @@ const main = async () => {
   } finally {
     child.kill("SIGTERM");
     giphy.server.close();
+    relay.server.close();
     await rm(dir, { recursive: true, force: true });
   }
 

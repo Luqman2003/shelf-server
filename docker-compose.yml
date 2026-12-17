@@ -115,6 +115,10 @@ services:
       # Words nobody in a group here can post, added to the short list of
       # slurs the club always refuses. Separated by commas.
       BLOCKED_WORDS: "${BLOCKED_WORDS:-}"
+      # Passes notifications on to Apple the moment something happens.
+      # It is handed them encrypted and cannot read them. Blank turns
+      # them off, and the app asks for news now and then instead.
+      PUSH_RELAY: "${PUSH_RELAY:-}"
       # What the pairing page tells the phone to connect to.
       BASE_URL: "${BASE_URL:-}"
       TZ: "${TZ:-UTC}"

@@ -1,0 +1,39 @@
+# The push relay on a machine of your own.
+#
+#   ./relay.sh up
+#
+# Its own project, so starting or stopping it touches no Shelf server
+# and no demo on the same machine.
+
+name: shelf-relay
+
+services:
+  relay:
+    build: .
+    image: shelf-relay:latest
+    restart: unless-stopped
+    # Strangers reach this, and unlike the demo it has to be able to
+    # reach out, to Apple. So it gets nothing else.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 100
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+    # You, so that a key only you can read is still readable here.
+    user: "${RELAY_UID:?run ./relay.sh up}:${RELAY_GID:?run ./relay.sh up}"
+    # Loopback only. Tailscale sits in front, which is what makes it safe
+    # to believe X-Forwarded-For.
+    ports:
+      - "127.0.0.1:${RELAY_PORT:-3410}:3010"
+    volumes:
+      - "./AuthKey_${APNS_KEY_ID:?run ./relay.sh up}.p8:/key.p8:ro"
+    environment:
+      APNS_KEY_FILE: /key.p8
+      APNS_KEY_ID: "${APNS_KEY_ID}"
+      APNS_TEAM_ID: "${APNS_TEAM_ID:?run ./relay.sh up}"
+      APNS_TOPICS: "${APNS_TOPICS:?run ./relay.sh up}"
+      RELAY_SECRET: "${RELAY_SECRET:?run ./relay.sh up}"
+      TRUST_PROXY: "true"
