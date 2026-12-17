@@ -14,6 +14,17 @@
 # directive, and Caddy's defaults are already unlimited, which is what
 # large EPUB downloads over a slow link need.
 
+{
+	servers {
+		# Ten wrong passwords lock an address out for ten minutes. Behind
+		# Tailscale every visitor arrives from the same local address, so
+		# without this one stranger guessing locks out everybody. Someone
+		# on the home network could make an address up, which only gets
+		# them more guesses at passwords too long to guess.
+		trusted_proxies static private_ranges
+	}
+}
+
 # Signing in. Everyone who uses this server has their own login — the
 # admin's from .env, and the accounts the admin makes — but the catalog
 # and the fetchers only know the admin's. So before proxying, Caddy asks
