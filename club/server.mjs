@@ -60,6 +60,8 @@ const MEDIA_DIR = process.env.MEDIA_DIR || `${dirname(DB_PATH)}/media`;
 /// The largest profile backup taken: name, colour, ratings, reviews and
 /// the Backlog.
 const PROFILE_MAX_BYTES = 4 * 1024 * 1024;
+// A profile photo is drawn small and fetched by everyone in the group.
+const FACE_MAX_BYTES = 2 * 1024 * 1024;
 const MEDIA_MAX_BYTES = Number(process.env.MEDIA_MAX_MB || 25) * 1024 * 1024;
 // A video is kept short on the phone, which trims before it uploads.
 // Said here so the app can tell people the limit this server keeps.
@@ -231,9 +233,15 @@ if (!hadSeen) db.prepare("UPDATE reader SET seen_at = ?").run(Date.now());
 
 // --- Washi: colours, replies, likes, media, reviews, reports ----------
 //
-// A member is a colour now, one of sixteen, instead of a photo. Null
-// means they have not picked one and the app derives one from the name.
+// A member is one of sixteen colours wherever there is no photo of
+// them. Null means they have not picked one and the app derives one
+// from the name.
 addColumn("member", "color", "INTEGER");
+// The photo a member shows in this group, and the group's own: the id of
+// an upload. Per group like the name, so a person can look different in
+// each, and nothing here says two of them are the same person.
+addColumn("member", "photo", "TEXT");
+addColumn("club", "photo", "TEXT");
 // A comment can answer another comment in the same thread.
 addColumn("comment", "reply_to", "TEXT");
 // Photos, videos and GIFs on a comment, as JSON: see attachmentsFrom().
@@ -1073,6 +1081,10 @@ async function route(req, res, url) {
     if (body.color !== undefined) {
       db.prepare("UPDATE club SET color = ? WHERE id = ?").run(count(body.color, 15), me.club_id);
     }
+    if (body.photo !== undefined) {
+      const problem = await setFace("club", me.club_id, body.photo, me);
+      if (problem) return fail(res, 400, problem);
+    }
     return send(res, 200, groupFor(me));
   }
 
@@ -1114,6 +1126,10 @@ async function route(req, res, url) {
       const color = colorFrom(body.color);
       if (color === undefined) return fail(res, 400, "color is 0 to 15, or null");
       db.prepare("UPDATE member SET color = ? WHERE id = ?").run(color, me.id);
+    }
+    if (body.photo !== undefined) {
+      const problem = await setFace("member", me.id, body.photo, me);
+      if (problem) return fail(res, 400, problem);
     }
     return send(res, 200, groupFor(member(req)));
   }
@@ -1595,7 +1611,9 @@ function attachmentsFrom(list, me) {
     } else if (kind === "photo" || kind === "video") {
       const row = db.prepare("SELECT id, kind FROM media WHERE id = ? AND club_id = ? AND member_id = ? AND comment_id IS NULL")
         .get(String(raw.id ?? ""), me.club_id, me.id);
-      if (!row || row.kind !== kind) return { error: "upload the photo or video first" };
+      // A face is replaced and deleted on its own, which would leave a
+      // hole in the comment.
+      if (!row || row.kind !== kind || isFace(row.id)) return { error: "upload the photo or video first" };
       if (mediaIDs.includes(row.id)) return { error: "the same file twice" };
       items.push({ kind, id: row.id });
       mediaIDs.push(row.id);
@@ -1627,12 +1645,43 @@ function attachmentsOf(json) {
   });
 }
 
+const isFace = (mediaID) =>
+  Boolean(db.prepare("SELECT 1 FROM member WHERE photo = ? UNION SELECT 1 FROM club WHERE photo = ?").get(mediaID, mediaID));
+
+async function dropMedia(mediaID) {
+  const row = db.prepare("SELECT id, club_id FROM media WHERE id = ?").get(mediaID);
+  if (!row) return;
+  await rm(join(MEDIA_DIR, row.club_id, row.id), { force: true }).catch(() => {});
+  db.prepare("DELETE FROM media WHERE id = ?").run(row.id);
+}
+
+/// Puts one of `me`'s uploads on a member or on the group, or takes the
+/// photo off (null). The old one is deleted there and then: somebody
+/// changing their photo expects the last one to be gone. Answers with
+/// what is wrong, or nothing.
+async function setFace(table, rowID, photo, me) {
+  const old = db.prepare(`SELECT photo FROM ${table} WHERE id = ?`).get(rowID)?.photo ?? null;
+  if (photo === old) return null;
+  if (photo !== null) {
+    const row = db.prepare(
+      "SELECT id, kind, bytes FROM media WHERE id = ? AND club_id = ? AND member_id = ? AND comment_id IS NULL"
+    ).get(String(photo), me.club_id, me.id);
+    if (!row || row.kind !== "photo" || isFace(row.id)) return "upload the photo first";
+    if (row.bytes > FACE_MAX_BYTES) return `a profile photo can be up to ${FACE_MAX_BYTES / 1048576} MB`;
+  }
+  db.prepare(`UPDATE ${table} SET photo = ? WHERE id = ?`).run(photo, rowID);
+  if (old) await dropMedia(old);
+  return null;
+}
+
 /// Deletes uploads nobody used within a day, and the files of comments
 /// that are gone.
 async function sweepMedia() {
   const doomed = db.prepare(
     `SELECT id, club_id FROM media
-     WHERE (comment_id IS NULL AND created_at < ?)
+     WHERE (comment_id IS NULL AND created_at < ?
+            AND id NOT IN (SELECT photo FROM member WHERE photo IS NOT NULL)
+            AND id NOT IN (SELECT photo FROM club WHERE photo IS NOT NULL))
         OR (comment_id IS NOT NULL AND comment_id NOT IN (SELECT id FROM comment))`
   ).all(now() - 86_400_000);
   for (const m of doomed) {
@@ -1670,6 +1719,7 @@ async function forgetMember(who) {
   for (const m of db.prepare("SELECT id, club_id FROM media WHERE member_id = ?").all(who.id)) {
     await rm(join(MEDIA_DIR, m.club_id, m.id), { force: true }).catch(() => {});
   }
+  db.prepare("UPDATE club SET photo = NULL WHERE photo IN (SELECT id FROM media WHERE member_id = ?)").run(who.id);
   db.prepare("DELETE FROM media WHERE member_id = ?").run(who.id);
   db.exec("DELETE FROM thread WHERE id NOT IN (SELECT thread_id FROM comment)");
   db.prepare("DELETE FROM report WHERE member_id = ? AND club_id = ?").run(who.id, who.club_id);
@@ -1785,7 +1835,7 @@ function bookFor(b, me) {
   const club = db.prepare("SELECT show_suggester FROM club WHERE id = ?").get(b.club_id);
   const readers = db
     .prepare(
-      `SELECT r.member_id, r.progress, r.rating, r.review, r.share_words, r.reviewed_at, m.display_name, m.color
+      `SELECT r.member_id, r.progress, r.rating, r.review, r.share_words, r.reviewed_at, m.display_name, m.color, m.photo
        FROM reader r JOIN member m ON m.id = r.member_id
        WHERE r.book_id = ? ORDER BY r.joined_at`
     )
@@ -1815,6 +1865,7 @@ function bookFor(b, me) {
       memberId: r.member_id,
       displayName: r.display_name,
       color: r.color ?? null,
+      photo: r.photo ?? null,
       progress: r.progress,
       rating: r.rating ?? null,
       isYou: r.member_id === me.id,
@@ -1833,9 +1884,9 @@ function bookFor(b, me) {
 function groupFor(me) {
   sweep(me.club_id);
   const club = db.prepare("SELECT * FROM club WHERE id = ?").get(me.club_id);
-  const self = db.prepare("SELECT display_name, role, renames_left, auto_join, color FROM member WHERE id = ?").get(me.id);
+  const self = db.prepare("SELECT display_name, role, renames_left, auto_join, color, photo FROM member WHERE id = ?").get(me.id);
   const members = db
-    .prepare("SELECT id, display_name, role, joined_at, color FROM member WHERE club_id = ? ORDER BY joined_at")
+    .prepare("SELECT id, display_name, role, joined_at, color, photo FROM member WHERE club_id = ? ORDER BY joined_at")
     .all(me.club_id);
   const books = db
     .prepare("SELECT * FROM book WHERE club_id = ? ORDER BY COALESCE(finished_at, created_at) DESC")
@@ -1847,6 +1898,7 @@ function groupFor(me) {
       name: club.name,
       sourceRef: club.source_ref,
       color: club.color,
+      photo: club.photo ?? null,
       booksAtOnce: club.books_at_once,
       suggestDays: club.suggest_days,
       showSuggester: Boolean(club.show_suggester),
@@ -1858,6 +1910,7 @@ function groupFor(me) {
       renamesLeft: self.renames_left,
       autoJoin: Boolean(self.auto_join),
       color: self.color ?? null,
+      photo: self.photo ?? null,
     },
     // The id is in here so the owner has something to remove a member
     // *by*. It is scoped to this club and means nothing outside it:
@@ -1869,6 +1922,7 @@ function groupFor(me) {
       role: m.role,
       joinedAt: m.joined_at,
       color: m.color ?? null,
+      photo: m.photo ?? null,
       isYou: m.id === me.id,
     })),
     books: books.filter((b) => b.status === "open"),
@@ -1899,6 +1953,8 @@ function groupFor(me) {
       invitePreview: true,
       // GET /clubs/:id/activity: replies, comments, joins and proposals.
       activity: true,
+      // `photo` on a member and on the group, set with PATCH.
+      photos: true,
       maxUploadMB: Math.round(MEDIA_MAX_BYTES / 1048576),
       maxVideoSeconds: MEDIA_MAX_VIDEO_SECONDS,
     },
@@ -1961,7 +2017,7 @@ function activityFor(me, since) {
     id: `${kind}:${c.id}`,
     kind,
     at: c.created_at,
-    member: { id: c.member_id, displayName: c.display_name, color: c.color ?? null },
+    member: { id: c.member_id, displayName: c.display_name, color: c.color ?? null, photo: c.photo ?? null },
     text: excerpt(c.body),
     hasMedia: Boolean(c.attachments),
     bookId: c.book_id ?? null,
@@ -1976,7 +2032,7 @@ function activityFor(me, since) {
   // the join and so from here: their words went with them.
   const replies = db.prepare(
     `SELECT c.id, c.body, c.created_at, c.member_id, c.attachments, c.thread_id,
-            m.display_name, m.color, t.anchor, t.book_id, b.title, b.source_ref
+            m.display_name, m.color, m.photo, t.anchor, t.book_id, b.title, b.source_ref
      FROM comment c
      JOIN comment p ON p.id = c.reply_to
      JOIN thread t ON t.id = c.thread_id
@@ -1992,7 +2048,7 @@ function activityFor(me, since) {
   // reading them, as far as you have read.
   const said = db.prepare(
     `SELECT c.id, c.body, c.created_at, c.member_id, c.attachments, c.thread_id,
-            m.display_name, m.color, t.anchor, t.book_id, b.title, b.source_ref, r.progress,
+            m.display_name, m.color, m.photo, t.anchor, t.book_id, b.title, b.source_ref, r.progress,
             r.chapter AS at_chapter, r.chapter_progress
      FROM comment c
      JOIN thread t ON t.id = c.thread_id
@@ -2012,7 +2068,7 @@ function activityFor(me, since) {
   // here when you came are not news. Two can join in the same
   // millisecond, and then only the row says who was first.
   for (const m of db.prepare(
-    `SELECT id, display_name, color, joined_at FROM member
+    `SELECT id, display_name, color, photo, joined_at FROM member
      WHERE club_id = ? AND joined_at > ? AND (joined_at > ? OR (joined_at = ? AND rowid > ?))
      ORDER BY joined_at DESC LIMIT ?`
   ).all(me.club_id, floor, joinedAt, joinedAt, joinedRow, ACTIVITY_LIMIT)) {
@@ -2020,12 +2076,12 @@ function activityFor(me, since) {
       id: `joined:${m.id}`,
       kind: "joined",
       at: m.joined_at,
-      member: { id: m.id, displayName: m.display_name, color: m.color ?? null },
+      member: { id: m.id, displayName: m.display_name, color: m.color ?? null, photo: m.photo ?? null },
     });
   }
 
   for (const b of db.prepare(
-    `SELECT b.id, b.title, b.source_ref, b.created_at, b.suggested_by, m.display_name, m.color
+    `SELECT b.id, b.title, b.source_ref, b.created_at, b.suggested_by, m.display_name, m.color, m.photo
      FROM book b LEFT JOIN member m ON m.id = b.suggested_by
      WHERE b.club_id = ? AND b.created_at > ? AND b.created_at >= ? AND (b.suggested_by IS NULL OR b.suggested_by != ?)
      ORDER BY b.created_at DESC LIMIT ?`
@@ -2036,7 +2092,7 @@ function activityFor(me, since) {
       id: `proposed:${b.id}`,
       kind: "proposed",
       at: b.created_at,
-      member: named ? { id: b.suggested_by, displayName: b.display_name, color: b.color ?? null } : null,
+      member: named ? { id: b.suggested_by, displayName: b.display_name, color: b.color ?? null, photo: b.photo ?? null } : null,
       bookId: b.id,
       bookTitle: b.title,
       sourceRef: b.source_ref,
@@ -2065,7 +2121,7 @@ function threadFor(threadID, me) {
 
   const comments = db
     .prepare(
-      `SELECT c.id, c.body, c.created_at, c.edited_at, c.member_id, c.reply_to, c.attachments, m.display_name, m.color,
+      `SELECT c.id, c.body, c.created_at, c.edited_at, c.member_id, c.reply_to, c.attachments, m.display_name, m.color, m.photo,
               (SELECT COUNT(*) FROM comment_like l WHERE l.comment_id = c.id) AS likes,
               (SELECT COUNT(*) FROM comment_like l WHERE l.comment_id = c.id AND l.member_id = ?) AS liked
        FROM comment c LEFT JOIN member m ON m.id = c.member_id
@@ -2099,6 +2155,7 @@ function threadFor(threadID, me) {
       // they have left.
       authorId: c.display_name === null || c.display_name === undefined ? null : c.member_id,
       color: c.color ?? null,
+      photo: c.photo ?? null,
       replyTo: c.reply_to ?? null,
       likes: c.likes,
       liked: Boolean(c.liked),
