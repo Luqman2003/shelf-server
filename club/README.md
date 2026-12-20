@@ -35,6 +35,8 @@ PATCH  /club/comments/<cid>              its author       -> edits it
 DELETE /club/comments/<cid>              its author       -> deletes it
 PUT    /club/comments/<cid>/like         member           -> likes it (DELETE takes it back)
 POST   /club/clubs/<id>/media            member           -> a photo or video to attach
+PATCH  /club/clubs/<id>/membership       member           -> their name, colour or photo here
+PATCH  /club/clubs/<id>                  owner            -> the group's name, photo and rules
 GET    /club/clubs/<id>/gifs?q=          member           -> GIFs, through this server
 PUT    /club/books/<bid>/review          reader           -> stars, and words if shared
 POST   /club/clubs/<id>/reports          member           -> tells the owner
@@ -50,6 +52,11 @@ by the owner: your comments, likes, photos and videos in that group go.
 Answers other people wrote stay, moved up a level, so the rest of the
 conversation still reads. Removing someone also retires every invite
 code the group has, so the one they joined with cannot bring them back.
+
+A member's photo is theirs in one group, like their name: it is an
+upload, set with `{"photo": "<media id>"}`, and the server never ties it
+to the same person's photo in another group. Replacing or removing it
+deletes the old file.
 
 Reports go to the owner and do nothing by themselves; the person
 reported is not told who sent one.

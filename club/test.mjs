@@ -524,6 +524,7 @@ const main = async () => {
           && peek.body.host === "Hostess" && peek.body.members === 1,
         JSON.stringify(peek.body)
       );
+      check("and that the group can have photos", peek.body.photos === true, JSON.stringify(peek.body));
       check(
         "and nothing a stranger could use",
         peek.body.club?.id === undefined && !JSON.stringify(peek.body).includes(lTok),
@@ -890,6 +891,37 @@ const main = async () => {
         token: pTok, body: { attachments: [{ kind: "photo", id: hostUpload.body.media.id }] },
       });
       check("nobody can post someone else's upload", borrowed.status === 400, `got ${borrowed.status}`);
+      // --- faces: a photo per member per group, and the group's own ---
+      const face = await upload(base, `/clubs/${cid}/media`, pTok, JPEG);
+      const faceID = face.body.media.id;
+      const faced = await call(base, "PATCH", `/clubs/${cid}/membership`, { token: pTok, body: { photo: faceID } });
+      check("a member can set a photo", faced.status === 200 && faced.body.you?.photo === faceID, JSON.stringify(faced.body.you));
+      check("the server says it keeps photos", faced.body.features?.photos === true);
+      const seenFace = await call(base, "GET", `/clubs/${cid}`, { token: cHost });
+      check("the group sees it", seenFace.body.members.some((m) => m.photo === faceID) && seenFace.body.club.photo === null);
+      const faceComment = await call(base, "POST", `/threads/${tid}/comments`, { token: pTok, body: { body: "with my face" } });
+      check("it is beside their comments", faceComment.body.thread?.comments?.at(-1)?.photo === faceID);
+      const faceReused = await call(base, "POST", `/threads/${tid}/comments`, {
+        token: pTok, body: { attachments: [{ kind: "photo", id: faceID }] },
+      });
+      check("a face is not an attachment", faceReused.status === 400, `got ${faceReused.status}`);
+      const stolenFace = await call(base, "PATCH", `/clubs/${cid}/membership`, { token: pTok, body: { photo: hostUpload.body.media.id } });
+      check("nobody can wear someone else's upload", stolenFace.status === 400, `got ${stolenFace.status}`);
+      const videoFace = await call(base, "PATCH", `/clubs/${cid}/membership`, { token: pTok, body: { photo: video.body.media.id } });
+      check("a face is a photo", videoFace.status === 400, `got ${videoFace.status}`);
+      const face2 = await upload(base, `/clubs/${cid}/media`, pTok, JPEG);
+      await call(base, "PATCH", `/clubs/${cid}/membership`, { token: pTok, body: { photo: face2.body.media.id } });
+      const oldFace = await call(base, "GET", `/media/${faceID}`, { token: cHost });
+      check("changing it deletes the last one", oldFace.status === 404, `got ${oldFace.status}`);
+      const unfaced = await call(base, "PATCH", `/clubs/${cid}/membership`, { token: pTok, body: { photo: null } });
+      const noFace = await call(base, "GET", `/media/${face2.body.media.id}`, { token: cHost });
+      check("a photo can be taken off", unfaced.body.you?.photo === null && noFace.status === 404);
+      const memberBanner = await call(base, "PATCH", `/clubs/${cid}`, { token: pTok, body: { photo: null } });
+      check("only the host sets the group's photo", memberBanner.status === 403, `got ${memberBanner.status}`);
+      const banner = await upload(base, `/clubs/${cid}/media`, cHost, JPEG);
+      const bannered = await call(base, "PATCH", `/clubs/${cid}`, { token: cHost, body: { photo: banner.body.media.id } });
+      check("the host can", bannered.status === 200 && bannered.body.club?.photo === banner.body.media.id);
+
       const empty = await call(base, "POST", `/threads/${tid}/comments`, { token: pTok, body: { attachments: [] } });
       check("a comment still needs something in it", empty.status === 400);
 
