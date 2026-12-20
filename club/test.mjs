@@ -524,6 +524,7 @@ const main = async () => {
           && peek.body.host === "Hostess" && peek.body.members === 1,
         JSON.stringify(peek.body)
       );
+      check("and that the group can have photos", peek.body.photos === true, JSON.stringify(peek.body));
       check(
         "and nothing a stranger could use",
         peek.body.club?.id === undefined && !JSON.stringify(peek.body).includes(lTok),

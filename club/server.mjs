@@ -521,7 +521,8 @@ async function route(req, res, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/";
 
   if (req.method === "GET" && path === "/healthz") {
-    return send(res, 200, { ok: true });
+    // `photos`, for someone starting a group: there is none to ask yet.
+    return send(res, 200, { ok: true, photos: true });
   }
 
   // --- pairing ------------------------------------------------------
@@ -750,6 +751,9 @@ async function route(req, res, url) {
       club: { name: club.name, color: club.color },
       host: host?.display_name ?? null,
       members,
+      // Asked for on the next screen, before there is a membership to
+      // read `features` from.
+      photos: true,
     });
   }
 
