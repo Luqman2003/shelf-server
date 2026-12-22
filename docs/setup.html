@@ -8,39 +8,113 @@
 </head>
 <body>
 <h1>Read your own books in Shelf</h1>
-<p>Shelf starts with Project Gutenberg’s free classics. To read anything else, such as books you bought or newer titles, Shelf reads from a server: a computer at home that holds your books and hands them to your iPhone.</p>
+<p>Shelf comes with free classics. Here is how to add your own books.</p>
 
-<h2>The quickest way: one EPUB</h2>
-<p>If you have an EPUB file on your iPhone, you don’t need a server. In Shelf, open Discover and tap the upload button at the top, then pick the file.</p>
+<h2>Just a few books?</h2>
+<p>You don’t need a server. In Shelf, open <b>Discover</b>, tap the upload button at the top, and choose an EPUB file from your phone. (EPUB is the usual file type for e-books.)</p>
 
-<h2>Already have a book server?</h2>
-<p>Shelf works with any server that speaks OPDS, including Calibre-Web, Calibre’s content server, Kavita and Komga. In Shelf, open Discover, tap the server button at the top, then type the server’s address and your login.</p>
-
-<h2>Set up Shelf Server</h2>
-<p>Shelf Server is free and made for Shelf. It holds your books, signs in the people you invite, and runs your reading groups. You need:</p>
+<h2>Lots of books, or reading with friends?</h2>
+<p>Set up a server. A server is just a computer at home that keeps your books and sends them to your phone. Ours is called Shelf Server, and it’s free.</p>
+<p><b>You need:</b></p>
 <ul>
-<li>a computer that stays on, such as an old laptop, a Mac mini or a home server</li>
-<li><a href="https://docs.docker.com/get-docker/">Docker</a> installed on it</li>
-<li>about ten minutes</li>
+<li>A Mac or Linux computer that can stay on. We haven’t tested Windows yet.</li>
+<li>About 15 minutes.</li>
 </ul>
-<p>On that computer, open a terminal and run:</p>
-<pre><code>git clone https://github.com/Luqman2003/shelf-server
-cd shelf-server
-./install.sh</code></pre>
-<p>When it finishes, it prints a link to a page with a QR code. Open the page and scan the code with your iPhone’s Camera. Shelf opens and signs in by itself.</p>
+<p class="note"><b>Reading this on your phone?</b> Open this page on the computer instead, so you can copy from it: <b>luqman2003.github.io/shelf-server/setup</b></p>
+<p>These steps are for a Mac. You will copy and paste one command, and you don’t need to understand it.</p>
 
-<h2>Add books</h2>
-<p>Put EPUB files in the <code>data/books</code> folder inside <code>shelf-server</code>. They show up in Shelf’s Discover tab on their own. Folders become folders in the app.</p>
+<ol class="steps">
+<li>
+<h3>Install Docker</h3>
+<p>Docker is a free app that runs the server for you. <a href="https://docs.docker.com/get-docker/">Download Docker Desktop</a>, open it, and wait until it says it’s running. You can skip making an account.</p>
+</li>
+<li>
+<h3>Open Terminal</h3>
+<p>Press <kbd>⌘</kbd> <kbd>Space</kbd>, type <b>Terminal</b>, and press Return. A window with plain text opens.</p>
+</li>
+<li>
+<h3>Paste this and press Return</h3>
+<pre><code>cd ~ &amp;&amp; git clone https://github.com/Luqman2003/shelf-server &amp;&amp; cd shelf-server &amp;&amp; ./install.sh</code></pre>
+<p>If your Mac offers to install developer tools, choose <b>Install</b>, wait for it to finish, then paste the line again.</p>
+<p>It takes a few minutes. When it’s done, you’ll see something like this:</p>
+<pre class="screen" aria-label="What Terminal shows at the end"><code>Shelf Server is running.
 
-<h2>Read away from home</h2>
-<p>At first your iPhone reaches the server only on your home Wi‑Fi. To read anywhere, use <a href="https://tailscale.com">Tailscale</a>, which is free: install it on the server and on your iPhone, signed in to the same account, then follow <a href="https://github.com/Luqman2003/shelf-server#read-away-from-home">Read away from home</a> in the setup notes.</p>
+  1. Open this page in a browser on this computer:
 
-<h2>Invite friends</h2>
-<p>In Shelf, open Settings, Sources, your server, then Accounts. Adding someone shows a QR code that signs their phone in. Friends who are far away can ask to join instead; see <a href="https://github.com/Luqman2003/shelf-server#let-friends-in-without-tailscale">Let friends in without Tailscale</a>.</p>
+         http://living-room-mac.local:3000/setup
 
-<h2>Stuck?</h2>
-<p>The <a href="https://github.com/Luqman2003/shelf-server#readme">full setup notes</a> cover settings, updates and backups. Or write to <a href="mailto:luqmanshibly05@gmail.com">luqmanshibly05@gmail.com</a>, or use Settings, Help &amp; Feedback in the app.</p>
+  2. Sign in with:
 
-<footer><a href="./">Help with Shelf</a> · <a href="privacy">Privacy policy</a></footer>
+         Username   shelf
+         Password   (a long password, made for you)
+
+  3. Point your iPhone's Camera at the code on that page.</code></pre>
+<p>Save the password somewhere safe.</p>
+</li>
+<li>
+<h3>Connect your phone</h3>
+<p>On the computer, open the page Terminal gave you and sign in. You’ll see a square code. With your phone on the same Wi‑Fi, open the <b>Camera</b>, point it at the code, tap the link that appears, then tap <b>Add</b> in Shelf.</p>
+<figure><img src="img/pair.png" width="420" height="339" alt="The page Add this server to Shelf, with a square code to scan"><figcaption>Yours has its own code. Don’t share it: it holds your password.</figcaption></figure>
+<p>If your phone asks to find devices on your network, choose <b>Allow</b>.</p>
+</li>
+<li>
+<h3>Add your books</h3>
+<p>In Finder, choose <b>Go</b>, then <b>Home</b>. Open <b>shelf-server</b>, then <b>data</b>, then <b>books</b>. Drag your EPUB files in.</p>
+<p>In Shelf, pull down on Discover. Your books are there:</p>
+<figure><img class="phone" src="img/discover.png" width="260" height="565" alt="Discover in Shelf, showing five books from the new server"></figure>
+</li>
+</ol>
+<p>That’s it. Tap a book to start reading.</p>
+
+<h2>Keep it running</h2>
+<p>Your phone can only get new books while the computer is on and awake. Books you’ve already downloaded always work.</p>
+<ul>
+<li>In System Settings, search for “sleep” and turn on <b>Prevent automatic sleeping</b>.</li>
+<li>In Docker Desktop’s settings, turn on <b>Start Docker Desktop when you sign in</b>.</li>
+</ul>
+
+<h2>More you can do</h2>
+<ul class="links">
+<li><a href="novels">Add light novels</a></li>
+<li><a href="manga">Add manga</a></li>
+<li><a href="#friends">Read with friends</a></li>
+<li><a href="#away">Read away from home</a></li>
+</ul>
+
+<h2 id="friends">Read with friends</h2>
+<p>In Shelf, open <b>Settings</b>, then <b>Servers</b> (called Sources in older versions). Choose your server, then <b>Accounts</b>, and add your friend. They scan the code it shows with their phone.</p>
+<p>This works when they are on your Wi‑Fi. For friends who live elsewhere, first do the steps below, then <a href="https://github.com/Luqman2003/shelf-server#let-friends-in-without-tailscale">let friends in from anywhere</a>.</p>
+
+<h2 id="away">Read away from home</h2>
+<p>At first, your phone only reaches the server on your home Wi‑Fi. A free app called Tailscale connects them anywhere.</p>
+<ol>
+<li>Install <a href="https://tailscale.com/download">Tailscale</a> on the computer and on your phone. Sign in to the same account on both.</li>
+<li>On <a href="https://login.tailscale.com/admin/dns">Tailscale’s DNS page</a>, turn on <b>HTTPS Certificates</b>.</li>
+<li>In Terminal on the computer, paste:
+<pre><code>/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 3000</code></pre>
+It shows an address that starts with <code>https://</code>.</li>
+<li>Paste this with your own address at the end:
+<pre><code>cd ~/shelf-server &amp;&amp; ./install.sh https://your-address.ts.net</code></pre></li>
+<li>In Shelf, edit your server and change its address to the new one.</li>
+</ol>
+
+<h2>Something not working?</h2>
+<dl>
+<dt>My phone can’t find the server</dt>
+<dd>Check that the computer is awake, Docker is running, and your phone is on the same Wi‑Fi. In your phone’s Settings, open Apps, then Shelf, and check that <b>Local Network</b> is on.</dd>
+<dt>I lost the password</dt>
+<dd>Paste this in Terminal: <pre><code>grep ADMIN_PASSWORD ~/shelf-server/.env</code></pre></dd>
+<dt>My book doesn’t show up</dt>
+<dd>It has to be an EPUB file. Shelf can’t open books with copy protection (DRM), which includes most books bought from Amazon or Apple.</dd>
+<dt>How do I update the server?</dt>
+<dd>Paste this in Terminal: <pre><code>cd ~/shelf-server &amp;&amp; git pull &amp;&amp; ./install.sh</code></pre></dd>
+<dt>I already use Calibre-Web, Kavita or Komga</dt>
+<dd>You don’t need Shelf Server. In Discover, tap the server button at the top, then +, and type your server’s address and login.
+<figure><img src="img/connect.png" width="350" height="386" alt="Connect a server in Shelf, with boxes for an address, username and password"></figure></dd>
+</dl>
+<p>Still stuck? Write to <a href="mailto:luqmanshibly05@gmail.com">luqmanshibly05@gmail.com</a> and tell us which step you’re on. There are also <a href="https://github.com/Luqman2003/shelf-server#readme">more detailed notes</a>.</p>
+
+<footer><a href="./">Help with Shelf</a> · <a href="setup">Set up a server</a> · <a href="privacy">Privacy policy</a></footer>
+<script src="copy.js"></script>
 </body>
 </html>

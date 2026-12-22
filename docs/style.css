@@ -11,3 +11,19 @@ a { color: var(--accent); }
 footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--rule); color: var(--muted); font-size: 0.9375rem; }
 code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; }
 pre { margin: 0 0 1rem; padding: 0.875rem 1rem; overflow-x: auto; border: 1px solid var(--rule); border-radius: 8px; line-height: 1.45; }
+h3 { font-size: 1.0625rem; margin: 0 0 0.25rem; }
+.steps { list-style: none; padding: 0; margin: 2rem 0; counter-reset: step; }
+.steps > li { counter-increment: step; position: relative; padding-left: 2.75rem; margin-bottom: 2rem; }
+.steps > li::before { content: counter(step); position: absolute; left: 0; top: -0.1rem; width: 1.875rem; height: 1.875rem; border-radius: 50%; background: var(--accent); color: var(--page); font-weight: 600; font-size: 0.9375rem; line-height: 1.875rem; text-align: center; }
+figure { margin: 1rem 0; }
+figcaption { color: var(--muted); font-size: 0.9375rem; margin-top: 0.5rem; }
+img { display: block; max-width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 12px; }
+img.phone { border-radius: 28px; }
+kbd { font: 0.875em -apple-system, system-ui, sans-serif; padding: 0.1em 0.45em; border: 1px solid var(--rule); border-radius: 5px; }
+dt { font-weight: 600; margin-top: 1.25rem; }
+dd { margin: 0.25rem 0 0; }
+dd pre { margin: 0.5rem 0 0; }
+pre:not(.screen) { display: flex; gap: 1rem; align-items: center; justify-content: space-between; }
+pre:not(.screen) code { white-space: pre-wrap; overflow-wrap: anywhere; }
+pre button { flex: none; font: 600 0.875rem -apple-system, system-ui, sans-serif; padding: 0.35rem 0.8rem; border: 0; border-radius: 999px; background: var(--accent); color: var(--page); cursor: pointer; }
+.note { padding: 0.875rem 1rem; border: 1px solid var(--rule); border-radius: 12px; }

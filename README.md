@@ -7,6 +7,9 @@ machine you own.
 **Like Shelf?** It's free and has no ads. You can help us keep going by
 [buying us a coffee on Ko-fi](https://ko-fi.com/luqmanshibly).
 
+New to this? [The setup guide](https://luqman2003.github.io/shelf-server/setup)
+goes one step at a time, with pictures.
+
 ## What you need
 
 - A computer that stays on, with Docker and Docker Compose.
@@ -22,7 +25,7 @@ cd shelf-server
 
 This starts the server and prints an address, a username and a password,
 and a page with a QR code. Open that page and scan the code with your
-iPhone's Camera. Or type them in: Discover, then Connect a source.
+iPhone's Camera. Or type them in: in Discover, tap the server button, then +.
 
 ## Add books
 
@@ -42,8 +45,8 @@ Tailscale gives you one for free:
 sudo tailscale serve --bg --https=443 http://127.0.0.1:3000
 ```
 
-4. It prints an `https://` address. Put that in `.env` as `BASE_URL`, then
-   run `docker compose up -d`. Use the same address in the app.
+4. It prints an `https://` address. Run `./install.sh https://that-address`
+   to save it, then use the same address in the app.
 
 ## Let friends in without Tailscale
 
@@ -60,8 +63,8 @@ address stays the same. Strangers can find it, but they can't see your
 books or groups without a login or an invite code. Keep the server up to
 date, and only let in people you know.
 
-Friends open Discover, Connect a source, then "No login? Ask for one", and
-type your address with the `https://`. You let them in under Accounts.
+Friends tap the server button in Discover, then +, then "No login? Ask for
+one", and type your address with the `https://`. You let them in under Accounts.
 
 To make it private again:
 
@@ -72,7 +75,7 @@ sudo tailscale serve --bg --https=443 http://127.0.0.1:3000
 
 ## Add people
 
-In the app, go to Settings, Sources, your server, Accounts. Adding someone
+In the app, go to Settings, Servers, your server, Accounts. Adding someone
 shows a QR code that signs their phone in.
 
 ## Settings
@@ -92,7 +95,7 @@ They are in `.env`, which `install.sh` writes for you.
 
 ```bash
 git pull
-docker compose up -d --build
+./install.sh
 ```
 
 ## Restore a backup

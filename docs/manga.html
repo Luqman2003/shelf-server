@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Add manga</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<h1>Add manga</h1>
+<p>This free add-on for Shelf Server gives you a web page where you search for a series and add it. New chapters then arrive in Shelf by themselves.</p>
+<p>You need <a href="setup">Shelf Server</a> first. Open this page on the computer that runs it, so you can copy from it.</p>
+
+<ol class="steps">
+<li>
+<h3>Install it</h3>
+<p>Open Terminal, paste this and press Return:</p>
+<pre><code>cd ~ &amp;&amp; git clone https://github.com/Luqman2003/shelf-manga &amp;&amp; cd shelf-manga &amp;&amp; ./install.sh</code></pre>
+<p>It downloads about 700 MB, so the first time can take a while. At the end it shows the address of your page.</p>
+</li>
+<li>
+<h3>Open your page</h3>
+<p>It’s your server’s address with <code>/manga/</code> at the end, like <code>http://living-room-mac.local:3000/manga/</code>. Sign in with your Shelf Server username and password.</p>
+<figure><img src="img/manga.png" width="600" height="442" alt="The manga page, with a search box and an empty list of what you follow"></figure>
+</li>
+<li>
+<h3>Install an extension</h3>
+<p>An extension lets the page search one website. A new server has none, so add at least one. Under <b>Sources</b>, type a name or a language such as <b>en</b>, then choose <b>Install</b>.</p>
+</li>
+<li>
+<h3>Search and add</h3>
+<p>Type a title and choose <b>Search</b>, then <b>Add</b> next to the one you want. The first chapter shows up in Shelf soon after, and the rest follow while you read.</p>
+</li>
+</ol>
+<h2>Before you add something</h2>
+<p>This add-on looks on websites that Shelf doesn’t run or check. Only add what you’re allowed to read where you live, and buy the official release when there is one.</p>
+
+<h2>Something not working?</h2>
+<dl>
+<dt>Nothing was found</dt>
+<dd>Check that you installed an extension under Sources, and try another one.</dd>
+<dt>The list of extensions is empty</dt>
+<dd>Choose <b>Refresh the list</b>. The first time, wait a minute or two after installing.</dd>
+<dt>It says it could not find shelf-server</dt>
+<dd>Set up <a href="setup">Shelf Server</a> first, on the same computer.</dd>
+<dt>How do I update it?</dt>
+<dd>Paste this in Terminal: <pre><code>cd ~/shelf-manga &amp;&amp; git pull &amp;&amp; ./install.sh</code></pre></dd>
+</dl>
+<p>Still stuck? Write to <a href="mailto:luqmanshibly05@gmail.com">luqmanshibly05@gmail.com</a>.</p>
+
+<footer><a href="./">Help with Shelf</a> · <a href="setup">Set up a server</a> · <a href="privacy">Privacy policy</a></footer>
+<script src="copy.js"></script>
+</body>
+</html>

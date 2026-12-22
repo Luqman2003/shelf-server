@@ -16,7 +16,7 @@ die()  { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
 # --- requirements ------------------------------------------------------
 
 command -v docker >/dev/null 2>&1 || die \
-  "Docker is not installed. See https://docs.docker.com/engine/install/"
+  "Docker isn't installed yet. Get it from https://docs.docker.com/get-docker/ and run this again."
 
 if docker compose version >/dev/null 2>&1; then
   COMPOSE=(docker compose)
@@ -27,7 +27,8 @@ else
 fi
 
 docker info >/dev/null 2>&1 || die \
-  "Cannot talk to the Docker daemon. Is it running, and are you in the docker group?"
+  "Docker isn't running. Open Docker Desktop, wait until it says it is running, then run this again.
+On Linux, also check that your user is in the docker group."
 
 # --- where the phone will reach this -----------------------------------
 
@@ -81,6 +82,14 @@ guess_origin() {
     ip=$(tailscale ip -4 2>/dev/null | awk 'NR==1{print; exit}')
   fi
 
+  # A Mac answers to its own name on the home network. The router can hand
+  # it a new IP address any day, and BASE_URL would then be wrong with
+  # nothing to show why; the name stays.
+  if [ -z "$ip" ] && [ "$(uname)" = Darwin ]; then
+    name=$(scutil --get LocalHostName 2>/dev/null || true)
+    [ -n "$name" ] && { echo "http://${name}.local:${port}"; return; }
+  fi
+
   [ -n "$ip" ] || ip=$(hostname -I 2>/dev/null | awk '{print $1}')
   [ -n "$ip" ] || ip=$(ipconfig getifaddr en0 2>/dev/null || true)
   [ -n "$ip" ] && echo "http://${ip}:${port}"
@@ -90,6 +99,12 @@ guess_origin() {
 
 if [ -f .env ]; then
   say "Using the existing .env (delete it to start over)."
+  # Moving from home Wi-Fi to an HTTPS address is the one setting nearly
+  # everybody changes later, and .env is a hidden file.
+  if [ -n "${1:-}" ]; then
+    sed "s|^BASE_URL=.*|BASE_URL=${1%/}|" .env > .env.new && cat .env.new > .env && rm .env.new
+    say "Changed the address to ${1%/}"
+  fi
   # shellcheck disable=SC1091
   . ./.env
 else
@@ -108,20 +123,10 @@ else
     warn "Continuing with BASE_URL blank — the catalog will browse but"
     warn "downloads will fail from anything except this machine."
   elif [ -z "${1:-}" ] && printf '%s' "$origin" | grep -qE '^http://([0-9]{1,3}\.){3}[0-9]{1,3}(:|$)'; then
-    # A bare IP over plain HTTP is the weakest guess this can make, and
-    # it is the one that fails in a way nobody connects to this moment:
-    # BASE_URL goes into every download, cover and page link, the app
-    # resolves credentials by origin, and iOS will not load plain HTTP
-    # anyway. Said now rather than discovered later as "covers do not
-    # appear".
-    warn "Only found an IP address: ${origin}"
-    warn ""
-    warn "That will serve, but the app needs HTTPS and one origin. If you"
-    warn "reach this box by another name — a Tailscale MagicDNS name, a"
-    warn "reverse proxy, a domain — re-run with it:"
-    warn "    ./install.sh https://<that-name>"
-    warn ""
-    warn "You can also change BASE_URL in .env later and re-run this."
+    # Fine at home, where iOS allows plain HTTP. Away from home it needs
+    # an HTTPS address, and the router may give this machine a new IP.
+    say "Your iPhone can reach this server on your home Wi-Fi, at ${origin}"
+    say "To read away from home too, see https://luqman2003.github.io/shelf-server/setup#away"
   fi
 
   sed -e "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=${password}|" \
@@ -194,11 +199,11 @@ fi
 
 # --- up ----------------------------------------------------------------
 
-say "Building and starting…"
+say "Starting Shelf Server. The first time takes a few minutes…"
 "${COMPOSE[@]}" up -d --build
 
 printf '\n'
-say "Waiting for the catalog…"
+say "Almost there…"
 for _ in $(seq 1 60); do
   if curl -fsS -o /dev/null "http://127.0.0.1:${OPDS_PORT:-3000}/healthz" 2>/dev/null; then
     ok=1; break
@@ -208,30 +213,23 @@ done
 
 printf '\n'
 if [ "${ok:-}" != 1 ]; then
-  warn "The catalog did not answer in two minutes."
+  warn "Shelf Server did not start in two minutes."
   warn "Look at: ${COMPOSE[*]} logs"
   exit 1
 fi
 
-say "Shelf is running."
+origin="${BASE_URL:-http://127.0.0.1:${OPDS_PORT:-3000}}"
+say "Shelf Server is running."
 printf '\n'
-printf '  Catalog    %s\n' "${BASE_URL:-http://127.0.0.1:${OPDS_PORT:-3000}}"
-printf '  Username   %s\n' "${ADMIN_USERNAME:-shelf}"
-printf '  Password   %s\n' "${ADMIN_PASSWORD}"
+printf '  1. Open this page in a browser on this computer:\n\n'
+printf '         %s/setup\n\n' "$origin"
+printf '  2. Sign in with:\n\n'
+printf '         Username   %s\n' "${ADMIN_USERNAME:-shelf}"
+printf '         Password   %s\n\n' "${ADMIN_PASSWORD}"
+printf "  3. Point your iPhone's Camera at the code on that page.\n"
 printf '\n'
-printf '  Pair a phone by opening this page and pointing the Camera at\n'
-printf '  the code (it asks for the username and password above):\n\n'
-printf '      %s/setup\n' "${BASE_URL:-http://127.0.0.1:${OPDS_PORT:-3000}}"
+printf '  Keep the password. It is your admin login.\n'
 printf '\n'
-printf '  Or add it by hand: Settings -> Add a source, with the three\n'
-printf '  values above.\n'
-printf '\n'
-printf '  That is the admin login. To let someone else in with their own,\n'
-printf '  open Settings -> this source -> Accounts in the app, add them,\n'
-printf '  and have them scan the code it shows. Or they can ask from\n'
-printf '  their own phone (Add a source -> Ask for one) and you let\n'
-printf '  them in from the same screen.\n'
-printf '\n'
-printf '  To add books, put EPUB files in data/books. They show up in the\n'
-printf '  app by themselves.\n'
+printf '  To add books, put EPUB files in this folder:\n\n'
+printf '         %s/data/books\n' "$PWD"
 printf '\n'
