@@ -12,7 +12,9 @@ goes one step at a time, with pictures.
 
 ## What you need
 
-- A computer that stays on, with Docker and Docker Compose.
+- A Mac, Linux or Windows computer that stays on, with Docker and Docker
+  Compose. On Windows, run everything below in Ubuntu (WSL), with its
+  integration turned on in Docker Desktop.
 - [Tailscale](https://tailscale.com), if you want to read away from home.
 
 ## Set it up

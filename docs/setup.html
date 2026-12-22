@@ -17,31 +17,52 @@
 <p>Set up a server. A server is just a computer at home that keeps your books and sends them to your phone. Ours is called Shelf Server, and it’s free.</p>
 <p><b>You need:</b></p>
 <ul>
-<li>A Mac or Linux computer that can stay on. We haven’t tested Windows yet.</li>
-<li>About 15 minutes.</li>
+<li>A Mac, Windows or Linux computer that can stay on.</li>
+<li>About 15 minutes, or 30 on Windows.</li>
 </ul>
 <p class="note"><b>Reading this on your phone?</b> Open this page on the computer instead, so you can copy from it: <b>luqman2003.github.io/shelf-server/setup</b></p>
-<p>These steps are for a Mac. You will copy and paste one command, and you don’t need to understand it.</p>
+<p>You will copy and paste a few lines of text. You don’t need to understand them.</p>
+<p><b>Which computer will you use?</b></p>
+<div class="picker" role="group" aria-label="Your computer" hidden></div>
 
 <ol class="steps">
-<li>
-<h3>Install Docker</h3>
-<p>Docker is a free app that runs the server for you. <a href="https://docs.docker.com/get-docker/">Download Docker Desktop</a>, open it, and wait until it says it’s running. You can skip making an account.</p>
+<li data-for="windows">
+<h3>Install Ubuntu <span class="os">(Windows)</span></h3>
+<p>Ubuntu is a free app that lets Windows run the server. You need Windows 11, or an up-to-date Windows 10.</p>
+<p>Right-click the Start button and choose <b>Terminal (Admin)</b>. On Windows 10 it’s called <b>Windows PowerShell (Admin)</b>. Paste this and press Enter:</p>
+<pre><code>wsl --install</code></pre>
+<p>Restart the computer when it’s done, then open <b>Ubuntu</b> from the Start menu. It asks you to make up a username and a password. Nothing shows while you type the password. That’s normal.</p>
 </li>
-<li>
-<h3>Open Terminal</h3>
+<li data-for="mac windows">
+<h3>Install Docker <span class="os">(Mac and Windows)</span></h3>
+<p>Docker is a free app that runs the server for you. <a href="https://docs.docker.com/get-docker/">Download Docker Desktop</a>, open it, and wait until it says it’s running. You can skip making an account.</p>
+<p data-for="windows"><span class="os">Windows: </span>In Docker Desktop, open <b>Settings</b>, <b>Resources</b>, then <b>WSL integration</b>. Turn on <b>Ubuntu</b> and choose <b>Apply</b>.</p>
+</li>
+<li data-for="mac">
+<h3>Open Terminal <span class="os">(Mac)</span></h3>
 <p>Press <kbd>⌘</kbd> <kbd>Space</kbd>, type <b>Terminal</b>, and press Return. A window with plain text opens.</p>
 </li>
+<li data-for="linux">
+<h3>Install Docker <span class="os">(Linux)</span></h3>
+<p>Docker is free and runs the server for you. Skip this if you already use it.</p>
+<p>On Ubuntu or Debian, open <b>Terminal</b>, paste this and press Enter:</p>
+<pre><code>sudo apt install -y git curl &amp;&amp; curl -fsSL https://get.docker.com | sudo sh &amp;&amp; sudo usermod -aG docker $USER</code></pre>
+<p>Then restart the computer.</p>
+<p>On another Linux, install git and follow <a href="https://docs.docker.com/engine/install/">Docker’s own steps</a>, then <a href="https://docs.docker.com/engine/install/linux-postinstall/">let your user run it</a>.</p>
+</li>
 <li>
-<h3>Paste this and press Return</h3>
+<h3>Paste this and press <span data-for="mac">Return</span><span class="os"> or </span><span data-for="windows linux">Enter</span></h3>
+<p data-for="windows"><span class="os">Windows: </span>Open <b>Ubuntu</b> from the Start menu. To paste there, right-click in the window.</p>
+<p data-for="linux"><span class="os">Linux: </span>Open <b>Terminal</b>. To paste there, press <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd>.</p>
 <pre><code>cd ~ &amp;&amp; git clone https://github.com/Luqman2003/shelf-server &amp;&amp; cd shelf-server &amp;&amp; ./install.sh</code></pre>
-<p>If your Mac offers to install developer tools, choose <b>Install</b>, wait for it to finish, then paste the line again.</p>
+<p data-for="mac"><span class="os">Mac: </span>If your Mac offers to install developer tools, choose <b>Install</b>, wait for it to finish, then paste the line again.</p>
+<p data-for="windows"><span class="os">Windows: </span>If Windows asks whether to allow Docker on your network, choose <b>Allow</b>.</p>
 <p>It takes a few minutes. When it’s done, you’ll see something like this:</p>
-<pre class="screen" aria-label="What Terminal shows at the end"><code>Shelf Server is running.
+<pre class="screen" aria-label="What you see at the end"><code>Shelf Server is running.
 
   1. Open this page in a browser on this computer:
 
-         http://living-room-mac.local:3000/setup
+         <span data-for="mac">http://living-room-mac.local:3000/setup</span><span class="os"> or </span><span data-for="windows">http://192.168.1.50:3000/setup</span><span class="os"> or </span><span data-for="linux">http://living-room.local:3000/setup</span>
 
   2. Sign in with:
 
@@ -53,13 +74,18 @@
 </li>
 <li>
 <h3>Connect your phone</h3>
-<p>On the computer, open the page Terminal gave you and sign in. You’ll see a square code. With your phone on the same Wi‑Fi, open the <b>Camera</b>, point it at the code, tap the link that appears, then tap <b>Add</b> in Shelf.</p>
+<p>On the computer, open the page it gave you and sign in. You’ll see a square code. With your phone on the same Wi‑Fi, open the <b>Camera</b>, point it at the code, tap the link that appears, then tap <b>Add</b> in Shelf.</p>
 <figure><img src="img/pair.png" width="420" height="339" alt="The page Add this server to Shelf, with a square code to scan"><figcaption>Yours has its own code. Don’t share it: it holds your password.</figcaption></figure>
 <p>If your phone asks to find devices on your network, choose <b>Allow</b>.</p>
 </li>
 <li>
 <h3>Add your books</h3>
-<p>In Finder, choose <b>Go</b>, then <b>Home</b>. Open <b>shelf-server</b>, then <b>data</b>, then <b>books</b>. Drag your EPUB files in.</p>
+<p data-for="mac"><span class="os">Mac: </span>In Finder, choose <b>Go</b>, then <b>Home</b>. Open <b>shelf-server</b>, then <b>data</b>, then <b>books</b>. Drag your EPUB files in.</p>
+<div data-for="windows">
+<p><span class="os">Windows: </span>Paste this in Ubuntu. It opens your books folder, and you can drag your EPUB files in.</p>
+<pre><code>cd ~/shelf-server/data/books &amp;&amp; explorer.exe .</code></pre>
+</div>
+<p data-for="linux"><span class="os">Linux: </span>In your files app, open your home folder, then <b>shelf-server</b>, <b>data</b> and <b>books</b>. Drag your EPUB files in.</p>
 <p>In Shelf, pull down on Discover. Your books are there:</p>
 <figure><img class="phone" src="img/discover.png" width="260" height="565" alt="Discover in Shelf, showing five books from the new server"></figure>
 </li>
@@ -69,8 +95,10 @@
 <h2>Keep it running</h2>
 <p>Your phone can only get new books while the computer is on and awake. Books you’ve already downloaded always work.</p>
 <ul>
-<li>In System Settings, search for “sleep” and turn on <b>Prevent automatic sleeping</b>.</li>
-<li>In Docker Desktop’s settings, turn on <b>Start Docker Desktop when you sign in</b>.</li>
+<li data-for="mac"><span class="os">Mac: </span>In System Settings, search for “sleep” and turn on <b>Prevent automatic sleeping</b>.</li>
+<li data-for="windows"><span class="os">Windows: </span>In Settings, open <b>System</b>, then <b>Power</b>, and set sleep to <b>Never</b> when plugged in.</li>
+<li data-for="linux"><span class="os">Linux: </span>In your power settings, turn off automatic suspend. Docker starts by itself.</li>
+<li data-for="mac windows"><span class="os">Mac and Windows: </span>In Docker Desktop’s settings, turn on <b>Start Docker Desktop when you sign in</b>.</li>
 </ul>
 
 <h2>More you can do</h2>
@@ -90,10 +118,14 @@
 <ol>
 <li>Install <a href="https://tailscale.com/download">Tailscale</a> on the computer and on your phone. Sign in to the same account on both.</li>
 <li>On <a href="https://login.tailscale.com/admin/dns">Tailscale’s DNS page</a>, turn on <b>HTTPS Certificates</b>.</li>
-<li>In Terminal on the computer, paste:
-<pre><code>/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 3000</code></pre>
+<li><div data-for="mac"><span class="os">Mac: </span>In Terminal on the computer, paste:
+<pre><code>/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 3000</code></pre></div>
+<div data-for="windows"><span class="os">Windows: </span>In <b>Terminal</b> on the computer (not Ubuntu), paste:
+<pre><code>tailscale serve --bg 3000</code></pre></div>
+<div data-for="linux"><span class="os">Linux: </span>In Terminal on the computer, paste:
+<pre><code>sudo tailscale serve --bg 3000</code></pre></div>
 It shows an address that starts with <code>https://</code>.</li>
-<li>Paste this with your own address at the end:
+<li>Paste this in <span data-for="mac linux">Terminal</span><span class="os"> or </span><span data-for="windows">Ubuntu</span>, with your own address at the end:
 <pre><code>cd ~/shelf-server &amp;&amp; ./install.sh https://your-address.ts.net</code></pre></li>
 <li>In Shelf, edit your server and change its address to the new one.</li>
 </ol>
@@ -101,13 +133,18 @@ It shows an address that starts with <code>https://</code>.</li>
 <h2>Something not working?</h2>
 <dl>
 <dt>My phone can’t find the server</dt>
-<dd>Check that the computer is awake, Docker is running, and your phone is on the same Wi‑Fi. In your phone’s Settings, open Apps, then Shelf, and check that <b>Local Network</b> is on.</dd>
+<dd>Check that the computer is awake, Docker is running, and your phone is on the same Wi‑Fi. In your phone’s Settings, open Apps, then Shelf, and check that <b>Local Network</b> is on.
+<p data-for="windows"><span class="os">Windows: </span>In Settings, open <b>Network &amp; internet</b>, choose your network, and set it to <b>Private network</b>.</p></dd>
+<dt data-for="windows linux">It worked before, but now my phone can’t find it</dt>
+<dd data-for="windows linux">Your router may have given the computer a new address. Paste this in <span data-for="mac linux">Terminal</span><span class="os"> or </span><span data-for="windows">Ubuntu</span>: <pre><code>cd ~/shelf-server &amp;&amp; ./install.sh</code></pre> If the address changed, it tells you what to do.</dd>
+<dt data-for="windows">It says Ubuntu can’t reach Docker</dt>
+<dd data-for="windows">Open Docker Desktop and wait until it says it’s running. Then check that <b>Ubuntu</b> is on in Settings, Resources, WSL integration.</dd>
 <dt>I lost the password</dt>
-<dd>Paste this in Terminal: <pre><code>grep ADMIN_PASSWORD ~/shelf-server/.env</code></pre></dd>
+<dd>Paste this in <span data-for="mac linux">Terminal</span><span class="os"> or </span><span data-for="windows">Ubuntu</span>: <pre><code>grep ADMIN_PASSWORD ~/shelf-server/.env</code></pre></dd>
 <dt>My book doesn’t show up</dt>
 <dd>It has to be an EPUB file. Shelf can’t open books with copy protection (DRM), which includes most books bought from Amazon or Apple.</dd>
 <dt>How do I update the server?</dt>
-<dd>Paste this in Terminal: <pre><code>cd ~/shelf-server &amp;&amp; git pull &amp;&amp; ./install.sh</code></pre></dd>
+<dd>Paste this in <span data-for="mac linux">Terminal</span><span class="os"> or </span><span data-for="windows">Ubuntu</span>: <pre><code>cd ~/shelf-server &amp;&amp; git pull &amp;&amp; ./install.sh</code></pre></dd>
 <dt>I already use Calibre-Web, Kavita or Komga</dt>
 <dd>You don’t need Shelf Server. In Discover, tap the server button at the top, then +, and type your server’s address and login.
 <figure><img src="img/connect.png" width="350" height="386" alt="Connect a server in Shelf, with boxes for an address, username and password"></figure></dd>
@@ -115,6 +152,7 @@ It shows an address that starts with <code>https://</code>.</li>
 <p>Still stuck? Write to <a href="mailto:luqmanshibly05@gmail.com">luqmanshibly05@gmail.com</a> and tell us which step you’re on. There are also <a href="https://github.com/Luqman2003/shelf-server#readme">more detailed notes</a>.</p>
 
 <footer><a href="./">Help with Shelf</a> · <a href="setup">Set up a server</a> · <a href="privacy">Privacy policy</a></footer>
+<script src="os.js"></script>
 <script src="copy.js"></script>
 </body>
 </html>

@@ -15,8 +15,38 @@ die()  { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
 
 # --- requirements ------------------------------------------------------
 
-command -v docker >/dev/null 2>&1 || die \
-  "Docker isn't installed yet. Get it from https://docs.docker.com/get-docker/ and run this again."
+# Ubuntu inside Windows. Docker and the home network belong to Windows, so
+# several answers below are different there.
+on_windows() { grep -qi microsoft /proc/version 2>/dev/null; }
+
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    # The group database is SQLite, which is not safe on a Windows folder
+    # shared into a container, and new books there go unnoticed.
+    die "On Windows, run this in Ubuntu instead of Git Bash.
+See https://luqman2003.github.io/shelf-server/setup" ;;
+esac
+
+docker_help() {
+  if on_windows; then
+    die "Ubuntu can't reach Docker yet. Open Docker Desktop and wait until it says it is running.
+Then in its Settings, open Resources, WSL integration, turn on Ubuntu, and run this again."
+  elif [ "$(uname -s)" = Linux ]; then
+    die "Can't reach Docker. If it isn't running, start it:  sudo systemctl enable --now docker
+If it is, let your user use it, then restart the computer:  sudo usermod -aG docker \$USER"
+  fi
+  die "Docker isn't running. Open Docker Desktop, wait until it says it is running, then run this again."
+}
+
+if ! command -v docker >/dev/null 2>&1; then
+  if on_windows; then docker_help; fi
+  die "Docker isn't installed yet. Get it from https://docs.docker.com/get-docker/ and run this again."
+fi
+
+# Before Compose: without WSL integration, Docker Desktop leaves a `docker`
+# in Ubuntu that fails at everything, and the missing plugin would get the
+# blame.
+docker info >/dev/null 2>&1 || docker_help
 
 if docker compose version >/dev/null 2>&1; then
   COMPOSE=(docker compose)
@@ -25,10 +55,6 @@ elif command -v docker-compose >/dev/null 2>&1; then
 else
   die "Docker Compose is not available. Install the compose plugin."
 fi
-
-docker info >/dev/null 2>&1 || die \
-  "Docker isn't running. Open Docker Desktop, wait until it says it is running, then run this again.
-On Linux, also check that your user is in the docker group."
 
 # --- where the phone will reach this -----------------------------------
 
@@ -40,6 +66,28 @@ read_port() {
   local file
   if [ -f .env ]; then file=.env; else file=.env.example; fi
   awk -F= '/^OPDS_PORT=/{print $2; exit}' "$file" 2>/dev/null
+}
+
+# The address on the home network, from Windows. Ubuntu's own is on a
+# private network inside the PC, which no phone can reach.
+windows_ip() {
+  local ps
+  ps=$(command -v powershell.exe || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)
+  # Closed stdin: powershell.exe would swallow whatever was pasted next.
+  "$ps" -NoProfile -Command '(Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" } | Select-Object -First 1).IPv4Address.IPAddress' \
+    </dev/null 2>/dev/null | tr -d '\r' | grep -Eo '^([0-9]{1,3}\.){3}[0-9]{1,3}' | head -1
+}
+
+# Whether this computer still has the address. Ubuntu on Windows can't see
+# the PC's own, so there it is compared with what Windows says.
+has_ip() {
+  if on_windows; then
+    # No answer from Windows is no reason to raise an alarm.
+    local ip; ip=$(windows_ip || true)
+    [ -z "$ip" ] || [ "$ip" = "$1" ]
+  else
+    { ip -4 addr 2>/dev/null || ifconfig 2>/dev/null; } | grep -E "inet ${1//./\\.}([^0-9]|\$)" >/dev/null
+  fi
 }
 
 guess_origin() {
@@ -90,6 +138,23 @@ guess_origin() {
     [ -n "$name" ] && { echo "http://${name}.local:${port}"; return; }
   fi
 
+  if [ -z "$ip" ] && on_windows; then
+    # Nothing rather than a wrong answer: the caller asks for one instead.
+    ip=$(windows_ip || true)
+    [ -n "$ip" ] && echo "http://${ip}:${port}"
+    return
+  fi
+
+  # Linux has the same kind of name when Avahi runs, as it does on most
+  # desktops.
+  if [ -z "$ip" ] && pidof avahi-daemon >/dev/null 2>&1; then
+    name=$(uname -n); name=${name%%.*}
+    [ -n "$name" ] && [ "$name" != localhost ] && { echo "http://${name}.local:${port}"; return; }
+  fi
+
+  # The address that faces the router. `hostname -I` lists Docker's own
+  # networks too, in no promised order.
+  [ -n "$ip" ] || ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
   [ -n "$ip" ] || ip=$(hostname -I 2>/dev/null | awk '{print $1}')
   [ -n "$ip" ] || ip=$(ipconfig getifaddr en0 2>/dev/null || true)
   [ -n "$ip" ] && echo "http://${ip}:${port}"
@@ -107,6 +172,17 @@ if [ -f .env ]; then
   fi
   # shellcheck disable=SC1091
   . ./.env
+  # A router can give this computer a new address, and phones then cannot
+  # find it. Said, not changed: the address may have been chosen by hand.
+  if [ -z "${1:-}" ] && printf '%s' "${BASE_URL:-}" | grep -qE '^http://(192\.168|10|172\.(1[6-9]|2[0-9]|3[01]))\.'; then
+    saved=${BASE_URL#http://}; saved=${saved%%[:/]*}
+    now=$(guess_origin "${OPDS_PORT:-3000}" || true)
+    if [ -n "$now" ] && ! has_ip "$saved"; then
+      warn "This computer's address looks different now. If your phone can't find it, run:"
+      warn "    ./install.sh ${now}"
+      warn "Then change the address in Shelf too."
+    fi
+  fi
 else
   # Read a fixed number of bytes and filter them, rather than letting
   # `head` close the pipe on an endless stream. Under `set -o pipefail`
@@ -232,4 +308,8 @@ printf '  Keep the password. It is your admin login.\n'
 printf '\n'
 printf '  To add books, put EPUB files in this folder:\n\n'
 printf '         %s/data/books\n' "$PWD"
+if on_windows; then
+  printf '\n  To open it in Windows, paste this:\n\n'
+  printf '         cd "%s/data/books" && explorer.exe .\n' "$PWD"
+fi
 printf '\n'

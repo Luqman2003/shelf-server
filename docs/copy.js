@@ -10,7 +10,7 @@ for (const pre of document.querySelectorAll("pre:not(.screen)")) {
       button.textContent = "Copied";
     } catch {
       getSelection().selectAllChildren(pre.querySelector("code"));
-      button.textContent = "Press ⌘C";
+      button.textContent = /Mac/.test(navigator.userAgent) ? "Press ⌘C" : "Press Ctrl C";
     }
     setTimeout(() => { button.textContent = "Copy"; }, 2000);
   };

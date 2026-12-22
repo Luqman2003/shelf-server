@@ -27,3 +27,10 @@ pre:not(.screen) { display: flex; gap: 1rem; align-items: center; justify-conten
 pre:not(.screen) code { white-space: pre-wrap; overflow-wrap: anywhere; }
 pre button { flex: none; font: 600 0.875rem -apple-system, system-ui, sans-serif; padding: 0.35rem 0.8rem; border: 0; border-radius: 999px; background: var(--accent); color: var(--page); cursor: pointer; }
 .note { padding: 0.875rem 1rem; border: 1px solid var(--rule); border-radius: 12px; }
+.picker { display: flex; gap: 0.5rem; margin: 0 0 1rem; }
+.picker[hidden] { display: none; }
+.picker button { flex: 1; font: 600 1rem -apple-system, system-ui, sans-serif; padding: 0.7rem 0.5rem; border: 1px solid var(--rule); border-radius: 12px; background: none; color: var(--text); cursor: pointer; }
+.picker button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--page); }
+html[data-os="mac"] [data-for]:not([data-for~="mac"]), html[data-os="windows"] [data-for]:not([data-for~="windows"]), html[data-os="linux"] [data-for]:not([data-for~="linux"]) { display: none; }
+html[data-os] .os { display: none; }
+.os { color: var(--muted); font-weight: 600; }
