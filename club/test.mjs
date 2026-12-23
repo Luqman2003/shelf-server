@@ -1252,6 +1252,10 @@ const main = async () => {
     const tooMany = await put(brother, "phone", ...Array.from({ length: 51 }, (_, i) => ({ ...cbz, book: `m${i}` })));
     check("only so many at once", tooMany.status === 400, `got ${tooMany.status}`);
 
+    const longest = Array.from({ length: 50 }, (_, i) => ({ ...cbz, book: String(i).padEnd(1000, "本"), locator: "本".repeat(4000) }));
+    const heaviest = await put(brother, "phone", ...longest);
+    check("the most and longest a phone may send fit", heaviest.status === 200, `got ${heaviest.status}`);
+
     await put(basic, "mac", { ...cbz, page: 7 });
     for (let from = 0; from < 5000; from += 50) {
       await put(brother, "phone", ...Array.from({ length: 50 }, (_, i) => ({ ...cbz, book: `m${from + i}` })));

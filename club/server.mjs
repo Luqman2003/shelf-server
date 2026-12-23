@@ -66,7 +66,7 @@ const PLACES_KEPT = 5000;
 const PLACES_AT_ONCE = 50;
 const PLACE_BOOK_MAX = 1000;
 const PLACE_LOCATOR_MAX = 4000;
-const PLACES_MAX_BYTES = 512 * 1024;
+const PLACES_MAX_BYTES = 1024 * 1024;
 // A profile photo is drawn small and fetched by everyone in the group.
 const FACE_MAX_BYTES = 2 * 1024 * 1024;
 const MEDIA_MAX_BYTES = Number(process.env.MEDIA_MAX_MB || 25) * 1024 * 1024;
