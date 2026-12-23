@@ -60,6 +60,13 @@ const MEDIA_DIR = process.env.MEDIA_DIR || `${dirname(DB_PATH)}/media`;
 /// The largest profile backup taken: name, colour, ratings, reviews and
 /// the Backlog.
 const PROFILE_MAX_BYTES = 4 * 1024 * 1024;
+// Reading places: how many are kept for one account, how many a phone
+// may send at once, and how long a book's id and its place may be.
+const PLACES_KEPT = 5000;
+const PLACES_AT_ONCE = 50;
+const PLACE_BOOK_MAX = 1000;
+const PLACE_LOCATOR_MAX = 4000;
+const PLACES_MAX_BYTES = 512 * 1024;
 // A profile photo is drawn small and fetched by everyone in the group.
 const FACE_MAX_BYTES = 2 * 1024 * 1024;
 const MEDIA_MAX_BYTES = Number(process.env.MEDIA_MAX_MB || 25) * 1024 * 1024;
@@ -324,8 +331,76 @@ db.exec(`
   );
 `);
 
+// Where each account left off in the books it reads from here, so another
+// device can carry on. `book` is the catalog's own id for it. `writer` is
+// a random name each device makes up for itself, so that it can tell its
+// own place from another device's. Never joined to a member row either.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS place (
+    account      TEXT NOT NULL,
+    book         TEXT NOT NULL,
+    locator      TEXT,
+    page         INTEGER,
+    progress     REAL NOT NULL,
+    writer       TEXT NOT NULL,
+    read_at      INTEGER NOT NULL,
+    received_at  INTEGER NOT NULL,
+    PRIMARY KEY (account, book)
+  );
+  CREATE INDEX IF NOT EXISTS place_by_age ON place(account, received_at);
+`);
+
+/// A place as a phone sends it, checked, or null if it is not one.
+///
+/// It says how long ago the book was read rather than when, so a phone
+/// whose clock is wrong still gets its places in the right order.
+function placeFrom(sent, at) {
+  const { book, locator = null, page = null, progress, ago } = sent ?? {};
+  if (typeof book !== "string" || !book || book.length > PLACE_BOOK_MAX) return null;
+  if (locator !== null && (typeof locator !== "string" || locator.length > PLACE_LOCATOR_MAX)) return null;
+  if (page !== null && !(Number.isInteger(page) && page > 0)) return null;
+  if (typeof progress !== "number" || progress < 0 || progress > 1) return null;
+  if (typeof ago !== "number") return null;
+  return { book, locator, page, progress, readAt: Math.round(Math.max(at - Math.max(ago, 0), 0)) };
+}
+
+/// Keeps the places one device sent, and answers with the books it did
+/// not take because another device has read them since.
+function keepPlaces(account, writer, places, at) {
+  const find = db.prepare("SELECT writer, read_at FROM place WHERE account = ? AND book = ?");
+  const keep = db.prepare(
+    `INSERT INTO place (account, book, locator, page, progress, writer, read_at, received_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(account, book) DO UPDATE SET
+       locator = excluded.locator, page = excluded.page, progress = excluded.progress,
+       writer = excluded.writer, read_at = excluded.read_at, received_at = excluded.received_at`
+  );
+  const newer = [];
+  db.exec("BEGIN");
+  try {
+    for (const place of places) {
+      const last = find.get(account, place.book);
+      if (last && last.writer !== writer && last.read_at > place.readAt) {
+        newer.push(place.book);
+        continue;
+      }
+      keep.run(account, place.book, place.locator, place.page, place.progress, writer, place.readAt, at);
+    }
+    db.prepare(
+      `DELETE FROM place WHERE account = ? AND book IN (
+         SELECT book FROM place WHERE account = ? ORDER BY received_at DESC, read_at DESC LIMIT -1 OFFSET ?)`
+    ).run(account, account, PLACES_KEPT);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return newer;
+}
+
 function removeAccount(name) {
   db.prepare("DELETE FROM profile WHERE account = ?").run(name);
+  db.prepare("DELETE FROM place WHERE account = ?").run(name);
   return accounts.remove(name);
 }
 
@@ -549,7 +624,9 @@ async function route(req, res, url) {
   if (path === "/accounts/me" && req.method === "GET") {
     const account = signedIn(req);
     if (!account) return challenge(res, req);
-    const me = { name: account.name, role: account.role, builtin: account.builtin };
+    // `places`, so the app sends reading places only to a server that
+    // keeps them.
+    const me = { name: account.name, role: account.role, builtin: account.builtin, places: true };
     // So the app can show the admin that someone is waiting.
     if (account.role === "admin") me.waiting = accounts.waiting().length;
     return send(res, 200, me);
@@ -590,6 +667,43 @@ async function route(req, res, url) {
        ON CONFLICT(account) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`
     ).run(account.name, JSON.stringify(body.profile), at);
     return send(res, 200, { updatedAt: at });
+  }
+
+  // --- where you left off ---------------------------------------------
+  //
+  // Any signed-in account, for itself only, like the profile. The book
+  // is named in the body and never in the address, because addresses
+  // are what proxies write in their logs.
+  if (path === "/accounts/me/places" && (req.method === "PUT" || req.method === "DELETE")) {
+    const account = signedIn(req);
+    if (!account) return challenge(res, req);
+    if (req.method === "DELETE") {
+      db.prepare("DELETE FROM place WHERE account = ?").run(account.name);
+      return send(res, 200, { ok: true });
+    }
+    const body = await readJSON(req, PLACES_MAX_BYTES);
+    const at = now();
+    const { writer, places: sent } = body;
+    if (typeof writer !== "string" || !writer || writer.length > 64) return fail(res, 400, "writer is required");
+    if (!Array.isArray(sent) || sent.length > PLACES_AT_ONCE) {
+      return fail(res, 400, `places must be a list of at most ${PLACES_AT_ONCE}`);
+    }
+    const places = sent.map((place) => placeFrom(place, at));
+    if (places.includes(null)) return fail(res, 400, "one of those is not a place in a book");
+    return send(res, 200, { newer: keepPlaces(account.name, writer, places, at) });
+  }
+
+  if (path === "/accounts/me/places/find" && req.method === "POST") {
+    const account = signedIn(req);
+    if (!account) return challenge(res, req);
+    const { book } = await readJSON(req);
+    if (typeof book !== "string" || !book) return fail(res, 400, "book is required");
+    const row = db
+      .prepare("SELECT locator, page, progress, writer, read_at FROM place WHERE account = ? AND book = ?")
+      .get(account.name, book);
+    if (!row) return send(res, 200, { place: null });
+    const { read_at: readAt, ...place } = row;
+    return send(res, 200, { place: { ...place, ago: Math.max(now() - readAt, 0) } });
   }
 
   // --- asking for a login -------------------------------------------

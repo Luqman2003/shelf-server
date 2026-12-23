@@ -133,12 +133,34 @@ the admin adds everyone else from the app (Settings → the source →
 Accounts), which shows a QR code that signs the other phone in as
 themselves. Someone can also ask from their own phone (Add a source →
 Ask for one); the admin sees the request in Accounts and lets them in. Everyone shares the books on the server; each person's
-shelf and reading position stay on their own phone. Anyone but the
+shelf stays on their own phone. Anyone but the
 admin can delete their own login from the app (the source → Delete my
-login), which deletes their profile backup with it; the nightly copies
-in `data/backups` keep both until they age out. Accounts other than
+login), which deletes their profile backup and reading places with it;
+the nightly copies in `data/backups` keep all of it until they age out.
+Accounts other than
 the admin can read and fetch books but cannot reach OPDShelf's admin
 pages or upload/delete API.
+
+## Reading places
+
+For books read from this server, it keeps where each account left off,
+so a second phone or a Mac can carry on from there:
+
+```
+PUT    /club/accounts/me/places        the account  -> keeps up to 50 places
+POST   /club/accounts/me/places/find   the account  -> its place in one book
+DELETE /club/accounts/me/places        the account  -> deletes them all
+```
+
+A place is the book's id in the catalog, the page or passage, how far
+in that is, and when it was read. The most recently read place wins,
+and the server keeps the last 5,000 per account. No account can read
+another's, the admin's included, but they are not encrypted: whoever
+runs the server can open `data/club.db` and see which books a login has
+read, how far and when. Turning off "Keep your place on your server" in
+the app (Settings → Reader) deletes them.
+
+## How the login is checked
 
 Caddy checks every request with the club service (an internal port,
 3005, never published) and passes the admin credential upstream, so

@@ -13,8 +13,9 @@ import { mkdtemp, rm, readdir, mkdir, writeFile, unlink } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 
-import { mirrorMedia } from "./backup.mjs";
+import { backupNow, mirrorMedia } from "./backup.mjs";
 import { createFilter } from "./words.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1196,6 +1197,78 @@ const main = async () => {
     check("a refused backup leaves the last one", kept.body.profile?.backlog?.length === 400, `got ${kept.status}`);
     await call(base, "PUT", "/accounts/me/profile", { auth: brother, body: { profile } });
 
+    // --- where you left off -------------------------------------------
+    const PLACES = "/accounts/me/places";
+    const put = (auth, writer, ...places) => call(base, "PUT", PLACES, { auth, body: { writer, places } });
+    const find = async (auth, book) => (await call(base, "POST", `${PLACES}/find`, { auth, body: { book } })).body.place;
+    const cbz = { book: "manga/One/ch 1.cbz", locator: '{"href":"001.jpg"}', page: 3, progress: 0.25, ago: 60_000 };
+    check("the app is told this server keeps places", meBrother.body.places === true, JSON.stringify(meBrother.body));
+    check("no place yet is null", (await find(brother, cbz.book)) === null);
+
+    const placed = await put(brother, "phone", cbz);
+    check("a place is kept", placed.status === 200 && placed.body.newer?.length === 0, JSON.stringify(placed));
+    const found = await find(brother, cbz.book);
+    check(
+      "it comes back as sent, with how long ago it was read",
+      found.locator === cbz.locator && found.page === 3 && found.progress === 0.25 && found.writer === "phone"
+        && found.ago >= 60_000 && found.ago < 70_000,
+      JSON.stringify(found),
+    );
+    check("one account cannot see another's place", (await find(basic, cbz.book)) === null);
+    for (const [method, path] of [["PUT", PLACES], ["DELETE", PLACES], ["POST", `${PLACES}/find`]]) {
+      const anon = await call(base, method, path, method === "DELETE" ? {} : { body: { book: cbz.book, writer: "x", places: [] } });
+      check(`${method} ${path} needs a login`, anon.status === 401, `got ${anon.status}`);
+    }
+
+    const later = await put(brother, "mac", { ...cbz, page: 9, progress: 0.8, ago: 0 });
+    check("a place read later replaces it", later.body.newer?.length === 0 && (await find(brother, cbz.book)).page === 9);
+    const back1 = await put(brother, "phone", { ...cbz, page: 5, progress: 0.4, ago: 30_000 });
+    check(
+      "one read earlier does not, however late it arrives, and the phone is told",
+      back1.body.newer?.[0] === cbz.book && (await find(brother, cbz.book)).page === 9,
+      JSON.stringify(back1.body),
+    );
+    await put(brother, "phone", { ...cbz, page: 2, progress: 0.1, ago: 0 });
+    check("one further back that was read last wins", (await find(brother, cbz.book)).page === 2);
+    await put(brother, "phone", { ...cbz, page: 4, progress: 0.3, ago: -99_999_999 });
+    check("a phone cannot say it read in the future", (await find(brother, cbz.book)).ago < 10_000);
+    await put(brother, "phone", { ...cbz, book: "old", ago: 1e300 });
+    check("nor before there was time", (await find(brother, "old"))?.page === 3);
+
+    for (const [what, wrong] of [
+      ["no book", { ...cbz, book: "" }],
+      ["a very long book id", { ...cbz, book: "x".repeat(1001) }],
+      ["a very long place", { ...cbz, locator: "x".repeat(4001) }],
+      ["a place that is not text", { ...cbz, locator: { href: "x" } }],
+      ["a page that is not a number", { ...cbz, page: "3" }],
+      ["more than the whole book", { ...cbz, progress: 1.1 }],
+      ["no progress", { ...cbz, progress: undefined }],
+      ["no time", { ...cbz, ago: undefined }],
+    ]) {
+      const refusedPlace = await put(brother, "phone", { ...cbz, book: "good" }, wrong);
+      check(`${what} is refused`, refusedPlace.status === 400, `got ${refusedPlace.status}`);
+    }
+    check("a refused request keeps none of it", (await find(brother, "good")) === null);
+    const tooMany = await put(brother, "phone", ...Array.from({ length: 51 }, (_, i) => ({ ...cbz, book: `m${i}` })));
+    check("only so many at once", tooMany.status === 400, `got ${tooMany.status}`);
+
+    await put(basic, "mac", { ...cbz, page: 7 });
+    for (let from = 0; from < 5000; from += 50) {
+      await put(brother, "phone", ...Array.from({ length: 50 }, (_, i) => ({ ...cbz, book: `m${from + i}` })));
+    }
+    check("the oldest place makes room for new ones", (await find(brother, cbz.book)) === null);
+    check("and the newest are kept", (await find(brother, "m0")) !== null && (await find(brother, "m4999")) !== null);
+    check("another account's are left alone", (await find(basic, cbz.book)).page === 7);
+
+    const { file: snapshot } = await backupNow(new DatabaseSync(join(dir, "club.db")), { dir: join(dir, "places-backup"), keep: 1 });
+    const saved5000 = new DatabaseSync(snapshot, { readOnly: true }).prepare("SELECT COUNT(*) AS n FROM place").get().n;
+    check("backups hold the places", saved5000 === 5001, `got ${saved5000}`);
+
+    const wiped = await call(base, "DELETE", PLACES, { auth: brother });
+    check("an account can delete all its places", wiped.status === 200 && (await find(brother, "m0")) === null, `got ${wiped.status}`);
+    check("and nobody else's", (await find(basic, cbz.book)) !== null);
+    await call(base, "DELETE", PLACES, { auth: basic });
+
     const brotherLists = await call(base, "GET", "/accounts", { auth: brother });
     check("an account cannot see the others", brotherLists.status === 403, `got ${brotherLists.status}`);
 
@@ -1278,6 +1351,7 @@ const main = async () => {
     const leaver = await call(base, "POST", "/accounts", { auth: basic, body: { name: "leaver" } });
     const leaverAuth = basicFor("leaver", leaver.body.password);
     await call(base, "PUT", "/accounts/me/profile", { auth: leaverAuth, body: { profile } });
+    await put(leaverAuth, "phone", cbz);
     const anonDelete = await call(base, "DELETE", "/accounts/me");
     check("deleting your login needs the login", anonDelete.status === 401, `got ${anonDelete.status}`);
     const adminSelf = await call(base, "DELETE", "/accounts/me", { auth: basic });
@@ -1289,6 +1363,7 @@ const main = async () => {
     const again = await call(base, "POST", "/accounts", { auth: basic, body: { name: "leaver" } });
     const inherited = await call(base, "GET", "/accounts/me/profile", { auth: basicFor("leaver", again.body.password) });
     check("the backup went with it", again.status === 201 && inherited.status === 404, `got ${inherited.status}`);
+    check("and the reading places", (await find(basicFor("leaver", again.body.password), cbz.book)) === null);
     await call(base, "DELETE", "/accounts/leaver", { auth: basic });
     const reserved = await call(base, "POST", "/accounts", { auth: basic, body: { name: "me" } });
     check("nobody can be called \"me\"", reserved.status === 409, `got ${reserved.status}`);

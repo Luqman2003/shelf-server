@@ -5,10 +5,11 @@
 // access away, or let them in without handing over the key to every
 // admin page on the box.
 //
-// What an account is NOT: a library. Your shelf and how far you are in
-// a book live on your phone, as they always have; the server's books
-// are shared by everyone, as they always have been. An account is only
-// who you are when you knock.
+// What an account is NOT: a library. Your shelf lives on your phone, and
+// the server's books are shared by everyone. An account is who you are
+// when you knock, and what two things are kept under: a backup of your
+// profile, and where you left off in the books you read from here. See
+// the profile and place tables in server.mjs.
 //
 // It is also not linked to book clubs. A club member is a display name
 // and a token per club, and nothing ties two of them together — see the
