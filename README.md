@@ -33,6 +33,22 @@ iPhone's Camera. Or type them in: in Discover, tap the server button, then +.
 
 Put EPUB files in `data/books`. They show up in the app by themselves.
 
+## Find manga and light novels
+
+Shelf Server has no way to find books by itself. Two optional add-ons run
+beside it, each with a web page where you search and add. You can run
+either one or both:
+
+- Manga, at `<your address>/manga/`:
+  [shelf-manga](https://github.com/Luqman2003/shelf-manga)
+- Light novels, at `<your address>/discover/`:
+  [shelf-novels](https://github.com/Luqman2003/shelf-novels)
+
+If an add-on isn't installed or isn't running, its address shows a page
+that says so and links to both. That page is `web/addon.html`. It is sent
+with status 502, and so is everything else under that address, because
+that is how the app knows the add-on isn't there.
+
 ## Read away from home
 
 An iPhone only connects to an address outside your home if it is HTTPS.

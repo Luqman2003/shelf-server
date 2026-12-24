@@ -1,0 +1,107 @@
+{{- /*
+  Shown at /manga/ and /discover/ when the add-on behind them does not
+  answer. Caddy serves it (see handle_errors in the Caddyfile) and fills
+  in the parts in double braces: `addon` is "manga" or "novels".
+
+  In the style of the add-ons' own web page. Everything is in this one
+  file, because the add-on that would serve a font or a stylesheet is
+  the thing that is missing.
+*/ -}}
+{{- $manga := eq (placeholder "http.vars.addon") "manga" -}}
+{{- define "manga-card" -}}
+      <li>
+        <h3>Manga</h3>
+        <a href="https://github.com/Luqman2003/shelf-manga">shelf-manga on GitHub</a>
+      </li>
+{{- end -}}
+{{- define "novels-card" -}}
+      <li>
+        <h3>Light novels</h3>
+        <a href="https://github.com/Luqman2003/shelf-novels">shelf-novels on GitHub</a>
+      </li>
+{{- end -}}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if $manga}}Manga{{else}}Light novels{{end}} · Shelf</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --canvas: #fff; --ink: #000; --ink-rgb: 0 0 0;
+    --muted: rgb(var(--ink-rgb) / .56); --line: rgb(var(--ink-rgb) / .08); --fill: rgb(var(--ink-rgb) / .05);
+    --accent-text: #6f36ff;
+  }
+  @media (prefers-color-scheme: dark) { :root {
+    --canvas: #141517; --ink: #f1f1ee; --ink-rgb: 241 241 238;
+    --muted: rgb(var(--ink-rgb) / .62); --line: rgb(var(--ink-rgb) / .16); --fill: rgb(var(--ink-rgb) / .08);
+    --accent-text: #b49bff;
+  } }
+  @media (prefers-contrast: more) { :root { --muted: rgb(var(--ink-rgb) / .76); --line: rgb(var(--ink-rgb) / .22); } }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--canvas); color: var(--ink); font: 400 16px/1.5 Manrope, -apple-system, system-ui, "Segoe UI", sans-serif; letter-spacing: -.14px; -webkit-font-smoothing: antialiased; }
+  h1, h2, h3, p, ul { margin: 0; padding: 0; }
+  h1 { font-size: 32px; font-weight: 600; letter-spacing: -.9px; line-height: 1.2; text-wrap: balance; }
+  h2 { font-size: 18px; font-weight: 600; letter-spacing: -.3px; }
+  h3 { font-size: 16px; font-weight: 600; }
+  a { color: var(--accent-text); text-underline-offset: 2px; }
+  a:hover { color: var(--ink); }
+  :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+  code { font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0; background: var(--fill); border-radius: 6px; padding: 2px 6px; white-space: nowrap; }
+
+  header { border-bottom: 1px solid var(--line); }
+  header > div { max-width: 1280px; margin: 0 auto; padding: 0 32px; height: 60px; display: flex; align-items: stretch; gap: 32px; white-space: nowrap; }
+  .brand { display: flex; align-items: center; font-size: 20px; font-weight: 600; letter-spacing: -.5px; }
+  nav { display: flex; gap: 24px; }
+  nav a { position: relative; display: flex; align-items: center; color: var(--muted); font-size: 15px; font-weight: 500; text-decoration: none; }
+  nav a:hover, nav a[aria-current] { color: var(--ink); }
+  nav a[aria-current]::after { content: ""; position: absolute; inset: auto 0 -1px; height: 2px; background: var(--accent-text); }
+
+  main { max-width: 1280px; margin: 0 auto; padding: 40px 32px 64px; }
+  main > * { max-width: 640px; }
+  section { margin-top: 32px; }
+  h1 + p, h2 + p, p + p { margin-top: 8px; }
+  ul { list-style: none; margin: 16px 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  li { border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  li a { display: inline-block; margin-top: 4px; }
+  @media (max-width: 700px) {
+    header > div { padding: 0 20px; height: 54px; gap: 20px; }
+    nav { gap: 16px; }
+    nav a { font-size: 14px; }
+    main { padding: 28px 20px 48px; }
+    h1 { font-size: 28px; }
+  }
+</style>
+</head>
+<body>
+<header><div>
+  <span class="brand">Shelf</span>
+  <nav aria-label="Sections">
+    <a href="/manga/"{{if $manga}} aria-current="page"{{end}}>Manga</a>
+    <a href="/discover/"{{if not $manga}} aria-current="page"{{end}}>Light novels</a>
+  </nav>
+</div></header>
+<main>
+  <h1>{{if $manga}}Manga isn’t{{else}}Light novels aren’t{{end}} available on this server</h1>
+  <p>The catalog and the books already on this server still work.</p>
+
+  <section>
+    <h2>Add it to your server</h2>
+    <p>Finding and adding manga or light novels comes from two optional add-ons that run beside shelf-server. You can run either one, or both.</p>
+    <ul>
+{{if $manga}}{{template "manga-card"}}
+{{template "novels-card"}}{{else}}{{template "novels-card"}}
+{{template "manga-card"}}{{end}}
+    </ul>
+    <p>Each README has the install steps: clone it next to shelf-server, then run <code>./install.sh ../shelf-server</code> in its folder.</p>
+  </section>
+
+  <section>
+    <h2>Already installed?</h2>
+    <p>It may be stopped or still starting. Check that the {{if $manga}}shelf-manga{{else}}shelf-novels{{end}} container is running, then reload this page.</p>
+  </section>
+</main>
+</body>
+</html>
