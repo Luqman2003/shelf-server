@@ -32,12 +32,14 @@ services:
       - "${OPDS_PORT:-3000}:80"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # addon.html, shown where an add-on is not running.
+      - ./web:/web:ro
       - caddy-data:/data
     environment:
       # Where /discover goes. The default is the service name an
       # add-on takes on the shared network; with nothing there, Caddy
       # answers 502 and the app shows "no discover service", which is a
-      # state it is built for.
+      # state it is built for. A browser gets web/addon.html.
       DISCOVER_UPSTREAM: "${DISCOVER_UPSTREAM:-discover:3001}"
       # Same deal for the manga add-on. 502 when it is not installed,
       # which is a state the app is built for.

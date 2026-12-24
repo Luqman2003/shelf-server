@@ -21,15 +21,15 @@
 <li>
 <h3>Open your page</h3>
 <p>It’s your server’s address with <code>/manga/</code> at the end, like <code>http://living-room.local:3000/manga/</code>. Sign in with your Shelf Server username and password.</p>
-<figure><img src="img/manga.png" width="600" height="442" alt="The manga page, with a search box and an empty list of what you follow"></figure>
+<figure><img src="img/manga.png" width="600" height="379" alt="The manga page on a new server, with a search box and a button to choose an extension"></figure>
 </li>
 <li>
 <h3>Install an extension</h3>
-<p>An extension lets the page search one website. A new server has none, so add at least one. Under <b>Sources</b>, type a name or a language such as <b>en</b>, then choose <b>Install</b>.</p>
+<p>An extension lets the page search one website. A new server has none, so add at least one. Open <b>Extensions</b> at the top, pick your language or type a name, then choose <b>Install</b>.</p>
 </li>
 <li>
 <h3>Search and add</h3>
-<p>Type a title and choose <b>Search</b>, then <b>Add</b> next to the one you want. The first chapter shows up in Shelf soon after, and the rest follow while you read.</p>
+<p>Choose <b>Manga</b> at the top, type a title and choose <b>Search</b>. Every extension you installed is searched. Press <b>+</b> on the one you want. The first chapter shows up in Shelf soon after, and the rest follow while you read. You can close the page while it works.</p>
 </li>
 </ol>
 <h2>Before you add something</h2>
@@ -38,9 +38,11 @@
 <h2>Something not working?</h2>
 <dl>
 <dt>Nothing was found</dt>
-<dd>Check that you installed an extension under Sources, and try another one.</dd>
+<dd>Check that you installed an extension under <b>Extensions</b>, and try another one. If a site didn’t answer, the page says which one. Choose <b>Try again</b>.</dd>
 <dt>The list of extensions is empty</dt>
-<dd>Choose <b>Refresh the list</b>. The first time, wait a minute or two after installing.</dd>
+<dd>Choose <b>Check for updates</b> on the Extensions page. The first time, wait a minute or two after installing.</dd>
+<dt>It says manga isn’t available on this server</dt>
+<dd>The add-on is stopped or still starting. Wait a minute and reload the page. If it still says so, paste this in Terminal, or in Ubuntu on Windows: <pre><code>cd ~/shelf-manga &amp;&amp; ./install.sh</code></pre></dd>
 <dt>It says it could not find shelf-server</dt>
 <dd>Set up <a href="setup">Shelf Server</a> first, on the same computer.</dd>
 <dt id="update">How do I update it?</dt>

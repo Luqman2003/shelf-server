@@ -5,10 +5,12 @@
 # prefix being left on, which keeps it testable directly.
 #
 # /discover belongs to shelf-novels and /manga to shelf-manga, which
-# are add-ons and may not be installed. With nothing at the upstream this route answers 502, and
-# the app treats anything but 200 on /discover/healthz as "this catalog
-# serves books but cannot go and find new ones" — a state it has a
-# screen for. So the route stays here whether or not the add-on does.
+# are add-ons and may not be installed. With nothing at the upstream
+# these routes answer 502, and the app treats anything but 200 on
+# /discover/healthz as "this catalog serves books but cannot go and find
+# new ones" — a state it has a screen for. So the routes stay here
+# whether or not the add-ons do. A person who opens one in a browser gets
+# a page that explains it, with the same 502: see handle_errors below.
 #
 # No `timeouts` block: that is a global option rather than a site
 # directive, and Caddy's defaults are already unlimited, which is what
@@ -63,21 +65,31 @@
 	redir /discover /discover/
 	redir /manga /manga/
 
+	# `route` keeps these in the order written. `addon` has to be set
+	# after the sign-in: it is how handle_errors knows that the add-on
+	# is what failed to answer, and not the club.
 	handle_path /discover/* {
-		import signed_in fetch
-		reverse_proxy {$DISCOVER_UPSTREAM:discover:3001}
+		route {
+			import signed_in fetch
+			vars addon novels
+			reverse_proxy {$DISCOVER_UPSTREAM:discover:3001}
+		}
 	}
 
 	# /manga belongs to shelf-manga, the same kind of add-on with the
-	# same deal: absent, it answers 502 and the app shows a catalog
-	# that serves books but cannot go and find new ones.
+	# same deal: absent, it answers 502, the app shows a catalog that
+	# serves books but cannot go and find new ones, and a browser gets
+	# the page below.
 	#
 	# It speaks the same routes as /discover on purpose — /search,
 	# /follow, /jobs — so one client in the app drives both and manga
 	# arrives on the shelf as ordinary catalog entries.
 	handle_path /manga/* {
-		import signed_in fetch
-		reverse_proxy {$MANGA_UPSTREAM:manga:3002}
+		route {
+			import signed_in fetch
+			vars addon manga
+			reverse_proxy {$MANGA_UPSTREAM:manga:3002}
+		}
 	}
 
 	# Book clubs. The only route other people connect to, which is why
@@ -116,5 +128,38 @@
 	handle {
 		import signed_in catalog
 		reverse_proxy opdshelf:3000
+	}
+
+	# An add-on that does not answer, opened in a browser: say what it is
+	# and where to get it. Caddy cannot tell "not installed" from "not
+	# running", so the page covers both.
+	#
+	# Only the page itself. /healthz and the rest keep their empty 502,
+	# which the app and the other add-on's page look for. With the club
+	# down `addon` is never set, so that stays a plain 502 too. An answer
+	# from the add-on or the club, a login prompt included, is not an
+	# error to Caddy and never comes here.
+	#
+	# The path is the one the browser asked for: Caddy puts back what
+	# handle_path took off before it runs this.
+	#
+	# file_server keeps the error's own status. The conditional headers go
+	# because a "not changed" answer would come out as an empty 502.
+	handle_errors {
+		@addon_page {
+			method GET HEAD
+			path /manga/ /discover/
+			vars addon manga novels
+		}
+		handle @addon_page {
+			request_header -If-None-Match
+			request_header -If-Modified-Since
+			request_header -Range
+			header Cache-Control no-store
+			root * /web
+			rewrite * /addon.html
+			templates
+			file_server
+		}
 	}
 }
